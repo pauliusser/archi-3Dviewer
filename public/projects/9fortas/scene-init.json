@@ -1,0 +1,126 @@
+{
+  "camera": {
+    "fov": 90,
+    "position": [-14.596, 25.638, -41.916],
+    "target": [14.753, 2.073, -102.928],
+    "near": 0.1,
+    "far": 10000,
+    "minPolarAngle": 0.01,
+    "maxPolarAngle": 0.99,
+    "rotateSpeed": 0.3,
+    "enablePan": true
+  },
+  "assets": [
+    {
+      "type": "skybox",
+      "name": "panorama",
+      "file": "panorama.jpg",
+      "storeName": "images",
+      "url": "{serverUrl}/stream/{project}/panorama.jpg"
+    },
+    {
+      "type": "glb_lod",
+      "name": "paminklas",
+      "lowPoly": "9f_paminklas_low_poly_opt.glb",
+      "highPoly": "9f_paminklas_high_poly_opt.glb",
+      "transform": { "position": [0, 0, 0] },
+      "color": {
+        "hoverTint": "#bbbbbb",
+        "hoverOutline": "#dddddd",
+        "selectTint": "#888888",
+        "selectOutline": "#ffffff"
+      },
+      "clickable": true
+    },
+    {
+      "type": "glb_lod",
+      "name": "zeme",
+      "lowPoly": "lp_zeme.glb",
+      "highPoly": "zeme.glb",
+      "transform": { "position": [0, 0, 0] },
+      "color": {
+        "hoverTint": "#ffcc00",
+        "hoverOutline": "#ffaa00",
+        "selectTint": "#ff8800",
+        "selectOutline": "#ff6600"
+      },
+      "clickable": false
+    },
+    {
+      "type": "glb_lod",
+      "name": "parkingas",
+      "lowPoly": "lp_parkingas.glb",
+      "highPoly": "parkingas.glb",
+      "transform": { "position": [0, 0, 0] },
+      "color": {
+        "hoverTint": "#ff8888",
+        "hoverOutline": "#ff4444",
+        "selectTint": "#ff0000",
+        "selectOutline": "#cc0000"
+      },
+      "clickable": true
+    },
+    {
+      "type": "glb_lod",
+      "name": "pastatas_A",
+      "lowPoly": "lp_pastatas_A.glb",
+      "highPoly": "pastatas_A.glb",
+      "transform": { "position": [0, 0, 0] },
+      "color": {
+        "hoverTint": "#990000",
+        "hoverOutline": "#ff4444",
+        "selectTint": "#ff4444",
+        "selectOutline": "#ff4444"
+      },
+      "clickable": true
+    },
+    {
+      "type": "glb_lod",
+      "name": "pastatas_B",
+      "lowPoly": "lp_pastatas_B.glb",
+      "highPoly": "pastatas_B.glb",
+      "transform": { "position": [0, 0, 0] },
+      "color": {
+        "hoverTint": "#008800",
+        "hoverOutline": "#44ff44",
+        "selectTint": "#44ff44",
+        "selectOutline": "#44ff44"
+      },
+      "clickable": true
+    },
+    {
+      "type": "glb_lod",
+      "name": "pastatas_C",
+      "lowPoly": "lp_pastatas_C.glb",
+      "highPoly": "pastatas_C.glb",
+      "transform": { "position": [0, 0, 0] },
+      "color": {
+        "hoverTint": "#b3b300",
+        "hoverOutline": "#ffff66",
+        "selectTint": "#ffff66",
+        "selectOutline": "#ffff66"
+      },
+      "clickable": true
+    },
+    {
+      "type": "splats",
+      "name": "CGI_scene",
+      "file": "CGI_scene.psbin",
+      "baseName": "CGI_scene",
+      "transform": {
+        "position": [0, 0, -90],
+        "rotation": [1, 0, 0, 0]
+      }
+    },
+    {
+      "type": "splats",
+      "name": "9fortas_sorted",
+      "file": "9fortas_sorted.psbin",
+      "baseName": "9fortas_sorted",
+      "harmonics": true,
+      "transform": {
+        "rotation": [1, 0, 0, 0]
+      }
+    }
+  ]
+}
