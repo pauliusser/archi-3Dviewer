@@ -1,0 +1,71 @@
+* {
+  margin: 0;
+  box-sizing: border-box;
+}
+
+html,
+body {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  min-height: 100dvh;
+  height: 100%;
+  justify-content: center;
+}
+.canvasWrapper {
+  flex: 0 0 auto;
+  width: 100%;
+  height: 100%;
+  min-width: 200px;
+  min-height: 200px;
+  position: relative;
+}
+.webgl {
+  position: absolute;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+#ui-overlay {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+#load-wrapper {
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: end;
+  padding-bottom: 15%;
+  gap: 0.5rem;
+  opacity: 1;
+  transition:
+    backdrop-filter 0.5s ease-in-out,
+    -webkit-backdrop-filter 0.5s ease-in-out,
+    background-color 0.5s ease-in-out,
+    opacity 0.2s ease-in-out;
+}
+.loading-txt {
+  color: white;
+  font-family: Arial, Helvetica, sans-serif;
+}
+#load-bar-container {
+  background-color: rgba(255, 255, 255, 0.3);
+  width: 200px;
+  height: 3px;
+  border-radius: 1.5px;
+  overflow: hidden;
+  transition: background-color 0.5s ease-in-out;
+}
+#load-bar-progress {
+  background-color: white;
+  width: 0%;
+  height: 3px;
+  transition: width 0.2s ease;
+}
