@@ -1,6 +1,7 @@
+// src/services/CameraService.js
+
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
-import { requestRender } from "../renderScheduler.js"; // temporary, will be replaced by RenderService method
 
 export class CameraService {
   constructor(app) {
@@ -20,6 +21,7 @@ export class CameraService {
     );
     const [px, py, pz] = cfg.position ?? [-14.6, 25.6, -41.9];
     camera.position.set(px, py, pz);
+
     this.app.camera = camera;
     this.app.scene.add(camera);
 
@@ -34,7 +36,12 @@ export class CameraService {
     controls.update();
     this.app.controls = controls;
 
-    // Resize will be handled by RenderService, which will call updateFOV
+    // 🔑 CRITICAL: Request render whenever controls change
+    controls.addEventListener("change", () => {
+      this.app.renderService?.requestRender();
+    });
+
+    // Initial FOV adjustment
     this.updateFOV();
   }
 
@@ -53,41 +60,10 @@ export class CameraService {
     camera.updateProjectionMatrix();
   }
 
-  /**
-   * Animate camera to focus on an object (group or mesh).
-   */
   focusOn(object) {
-    // Implementation from cameraAnimation.js
-    const app = this.app;
-    const shift = new THREE.Vector3().subVectors(
-      object.isGroup || object.userData?.selectableGroup
-        ? new THREE.Box3().setFromObject(object).getCenter(new THREE.Vector3())
-        : object.position,
-      app.controls.target,
-    );
-    const startPos = app.camera.position.clone();
-    const startTarget = app.controls.target.clone();
-    const endPos = startPos.clone().add(shift);
-    const endTarget = startTarget.clone().add(shift);
-    const duration = 1000;
-
-    let startTime = performance.now();
-    const animate = () => {
-      const elapsed = performance.now() - startTime;
-      const t = Math.min(elapsed / duration, 1);
-      const e = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2; // easeInOutQuad
-      app.camera.position.lerpVectors(startPos, endPos, e);
-      app.controls.target.lerpVectors(startTarget, endTarget, e);
-      app.controls.update();
-      if (t < 1) {
-        requestAnimationFrame(animate);
-        // request render each frame
-        this.app.renderService.requestRender();
-      } else {
-        this.app.renderService.requestRender(); // final frame
-      }
-    };
-    requestAnimationFrame(animate);
-    this.app.renderService.requestRender(); // start
+    // Delegate to RenderService which handles the animation
+    if (this.app.renderService) {
+      this.app.renderService.focusOnObject(object);
+    }
   }
 }

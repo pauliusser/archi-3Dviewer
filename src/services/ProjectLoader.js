@@ -1,3 +1,5 @@
+// src/services/ProjectLoader.js
+
 export class ProjectLoader {
   constructor(app) {
     this.app = app;
@@ -5,31 +7,23 @@ export class ProjectLoader {
 
   async load(config) {
     const assets = config.assets || [];
-    // Pre-count total items
-    const total = assets.reduce((sum, a) => {
-      switch (a.type) {
-        case "skybox":
-          return sum + 1;
-        case "splats":
-          return sum + 1 + (a.harmonics ? 1 : 0);
-        case "glb_lod":
-          return sum + 2; // low + high
-        default:
-          return sum;
-      }
-    }, 0);
+
+    // Calculate total items for progress tracking
+    const total = this.app.assetService.calculateTotalItems(config);
     this.app.loadProgress.itemsTotal = total;
     this.app.loadProgress.itemsLoaded = 0;
 
-    // Phase 1: skybox, splats, low-poly GLBs
+    // Phase 1: Load skybox, splats, and low-poly GLBs
     const lowPolyPromises = [];
     const glbLodAssets = [];
+
     for (const asset of assets) {
       switch (asset.type) {
         case "skybox":
           await this.app.assetService.loadSkybox(asset);
           this._markProgress();
           break;
+
         case "splats":
           await this.app.assetService.loadSplat(asset);
           this._markProgress();
@@ -38,6 +32,7 @@ export class ProjectLoader {
             this._markProgress();
           }
           break;
+
         case "glb_lod":
           lowPolyPromises.push(this.app.assetService.loadLowPoly(asset));
           glbLodAssets.push(asset);
@@ -45,20 +40,23 @@ export class ProjectLoader {
       }
     }
 
-    // Wait for all low-poly
+    // Wait for all low-poly models
     await Promise.all(lowPolyPromises);
     lowPolyPromises.forEach(() => this._markProgress());
 
-    // Phase 2: high-poly GLBs
+    // Phase 2: Load high-poly and unload low-poly
     const highPolyPromises = glbLodAssets.map((asset) => this.app.assetService.loadHighPoly(asset));
     await Promise.all(highPolyPromises);
     highPolyPromises.forEach(() => this._markProgress());
 
     this.app.loadProgress.isLoading = false;
+    this.app.events.assetsComplete.invoke();
   }
 
   _markProgress() {
     this.app.loadProgress.itemsLoaded++;
-    this.app.events.assetsProgress.invoke(this.app.loadProgress);
+    if (this.app.progressService) {
+      this.app.progressService.update();
+    }
   }
 }

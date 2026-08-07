@@ -1,6 +1,7 @@
+// src/services/ConfinementService.js
+
 import * as THREE from "three";
 import { MeshBVH } from "three-mesh-bvh";
-import { requestRender } from "../renderScheduler.js"; // temporary
 
 export class ConfinementService {
   constructor(app) {
@@ -16,48 +17,110 @@ export class ConfinementService {
 
   setup() {
     const app = this.app;
-    const url = `${import.meta.env.BASE_URL || "/"}models/camera_confinement.glb`;
-    app.gltfLoader.load(url, (gltf) => {
-      let mesh = gltf.scene.children[0];
-      if (mesh.isGroup) {
-        mesh.traverse((child) => {
-          if (child.isMesh && !this.mesh) this.mesh = child;
-        });
-      } else {
-        this.mesh = mesh;
-      }
-      if (!this.mesh.geometry.attributes.normal) {
-        this.mesh.geometry.computeVertexNormals();
-      }
-      this.mesh.material = new THREE.MeshStandardMaterial({
-        color: 0x0000ff,
-        wireframe: true,
-        transparent: true,
-        opacity: 0.3,
-        side: THREE.DoubleSide,
-        flatShading: false,
+
+    // Build the server URL for the confinement mesh
+    const url = `${app.serverUrl}/stream/${app.project}/camera_confinement.glb`;
+
+    if (!app.gltfLoader) {
+      console.warn("GLTFLoader not available, skipping confinement mesh");
+      return;
+    }
+
+    // Fetch from server with version header (same pattern as other assets)
+    fetch(url)
+      .then((response) => {
+        if (!response.ok) throw new Error(`Failed to fetch confinement mesh: ${response.status}`);
+        return response.arrayBuffer();
+      })
+      .then((arrayBuffer) => {
+        // Parse the GLB using gltfLoader.parse (same as other models)
+        app.gltfLoader.parse(
+          arrayBuffer,
+          "",
+          (gltf) => {
+            let mesh = gltf.scene.children[0];
+            if (mesh.isGroup) {
+              mesh.traverse((child) => {
+                if (child.isMesh && !this.mesh) this.mesh = child;
+              });
+            } else {
+              this.mesh = mesh;
+            }
+
+            if (!this.mesh) {
+              console.warn("No mesh found in confinement GLB");
+              return;
+            }
+
+            if (!this.mesh.geometry.attributes.normal) {
+              this.mesh.geometry.computeVertexNormals();
+            }
+
+            this.mesh.material = new THREE.MeshStandardMaterial({
+              color: 0x0000ff,
+              wireframe: true,
+              transparent: true,
+              opacity: 0.3,
+              side: THREE.DoubleSide,
+              flatShading: false,
+            });
+            this.mesh.visible = false;
+            app.scene.add(gltf.scene);
+            app.confinementMesh = this.mesh;
+
+            const geom = this.mesh.geometry;
+            if (!geom.index) geom.toIndexed();
+            geom.computeBoundingBox();
+            this.bvh = new MeshBVH(geom);
+            this.mesh.geometry.boundsTree = this.bvh;
+
+            console.log("✅ Confinement mesh loaded from server");
+
+            // Dev GUI folder
+            if (import.meta.env.DEV && app.gui) {
+              const folder = app.gui.addFolder("Confinement");
+
+              folder
+                .add(
+                  {
+                    toggle: () => {
+                      if (this.mesh) {
+                        this.mesh.visible = !this.mesh.visible;
+                        app.renderService.requestRender();
+                      }
+                    },
+                  },
+                  "toggle",
+                )
+                .name("Wireframe visible");
+
+              folder.add(this.debugInfo.cameraPosition, "x").name("cam X").listen();
+              folder.add(this.debugInfo.cameraPosition, "y").name("cam Y").listen();
+              folder.add(this.debugInfo.cameraPosition, "z").name("cam Z").listen();
+              folder.add(this.debugInfo, "cameraInside").name("Inside").listen();
+              folder.add(this.debugInfo, "cameraDistance").name("Distance").listen();
+
+              folder.close();
+            }
+          },
+          (error) => {
+            console.warn("Failed to parse confinement mesh:", error);
+          },
+        );
+      })
+      .catch((error) => {
+        console.warn("Failed to load confinement mesh from server:", error.message);
+        // App continues without camera confinement
       });
-      this.mesh.visible = false;
-      app.scene.add(gltf.scene);
-      app.confinementMesh = this.mesh;
 
-      const geom = this.mesh.geometry;
-      if (!geom.index) geom.toIndexed();
-      geom.computeBoundingBox();
-      this.bvh = new MeshBVH(geom);
-      this.mesh.geometry.boundsTree = this.bvh;
-
-      if (import.meta.env.DEV && app.gui) {
-        // add GUI folder later, via DevTools
-      }
-    });
-
+    // Controls change listener (works even without confinement)
     app.controls.addEventListener("change", () => this.check());
   }
 
   check() {
     const { mesh, bvh } = this;
     if (!mesh || !bvh) return;
+
     const camPos = this.app.camera.position;
     const worldToMesh = new THREE.Matrix4().copy(mesh.matrixWorld).invert();
     const localCam = camPos.clone().applyMatrix4(worldToMesh);

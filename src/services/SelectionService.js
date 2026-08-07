@@ -1,11 +1,23 @@
-import * as THREE from "three";
-import { getSelectableGroup, forEachMaterialInGroup, OUTLINE } from "../selection.js"; // keep helpers
+// src/services/SelectionService.js
 
+import * as THREE from "three";
+
+// Inline the constants and helpers that were in selection.js
 const HOVER_COLOR = new THREE.Color(0x00ff00);
 const HOVER_STRENGTH = 0.1;
 const SELECT_COLOR = new THREE.Color(0x33ff33);
 const SELECT_STRENGTH = 0.5;
 
+const OUTLINE = {
+  hoverLayer: 3,
+  selectLayer: 4,
+  hoverColor: new THREE.Color(0x00cc44),
+  hoverWidthPx: 1,
+  selectColor: new THREE.Color(0x66ff66),
+  selectWidthPx: 2,
+};
+
+// Helper functions (from old selection.js)
 function setMaterialTint(mat, tintColor, strength) {
   if (mat.emissive) {
     if (!mat.userData.originalEmissive) {
@@ -30,6 +42,16 @@ function clearMaterialTint(mat) {
     mat.color.copy(mat.userData.originalColor);
   }
 }
+
+function forEachMaterialInGroup(group, fn) {
+  group.traverse((child) => {
+    if (child.isMesh) {
+      const mats = Array.isArray(child.material) ? child.material : [child.material];
+      mats.forEach(fn);
+    }
+  });
+}
+
 function setLayersRecursive(obj, layer, enable) {
   obj.traverse((child) => {
     if (enable) {
@@ -38,6 +60,19 @@ function setLayersRecursive(obj, layer, enable) {
       child.layers.disable(layer);
     }
   });
+}
+
+function isSelectableGroup(obj) {
+  return obj && obj.userData && obj.userData.selectableGroup === true;
+}
+
+function getSelectableGroup(obj) {
+  let current = obj;
+  while (current) {
+    if (isSelectableGroup(current)) return current;
+    current = current.parent;
+  }
+  return null;
 }
 
 export class SelectionService {
@@ -51,6 +86,7 @@ export class SelectionService {
     this.enableSelectTint = true;
     this.enableHoverOutline = true;
     this.enableSelectOutline = true;
+    this.raycaster = null;
   }
 
   get hovered() {
@@ -61,7 +97,9 @@ export class SelectionService {
   }
 
   setup() {
-    // Raycasting setup (from raycasting.js)
+    // Set the selection object on app for compatibility
+    this.app.selection = this;
+
     const raycaster = new THREE.Raycaster();
     raycaster.layers.set(2);
     this.raycaster = raycaster;
@@ -86,6 +124,12 @@ export class SelectionService {
       };
     };
 
+    const resetMouseState = () => {
+      mouseDownPos = null;
+      mouseDownTime = null;
+      mouseDownButton = null;
+    };
+
     window.addEventListener("mousedown", (e) => {
       if (e.button !== 0) return;
       mouseDownPos = getCanvasMouse(e);
@@ -100,7 +144,7 @@ export class SelectionService {
       if (
         Math.hypot(cur.clientX - mouseDownPos.clientX, cur.clientY - mouseDownPos.clientY) > DRAG_THRESHOLD
       ) {
-        mouseDownPos = null;
+        resetMouseState();
       }
     });
 
@@ -109,7 +153,7 @@ export class SelectionService {
       const up = getCanvasMouse(e);
       if (!up || !mouseDownPos) return;
       if (performance.now() - mouseDownTime > CLICK_TIME_THRESHOLD) {
-        mouseDownPos = null;
+        resetMouseState();
         return;
       }
       if (
@@ -117,8 +161,10 @@ export class SelectionService {
       ) {
         this._clickAt(up.x, up.y);
       }
-      mouseDownPos = null;
+      resetMouseState();
     });
+
+    window.addEventListener("mouseleave", resetMouseState);
 
     // Hover handling
     const hoverMouse = new THREE.Vector2();
@@ -143,8 +189,9 @@ export class SelectionService {
           const group = getSelectableGroup(obj);
           if (group) obj = group;
         }
-        this.setHovered(obj?.userData?.hoverable !== false ? obj : null);
-        this.app.canvas.style.cursor = this._hovered ? "pointer" : "";
+        const target = obj && obj.userData.clickable !== false ? obj : null;
+        this.setHovered(target);
+        this.app.canvas.style.cursor = target ? "pointer" : "";
       });
     });
   }
@@ -160,16 +207,21 @@ export class SelectionService {
     }
     if (obj && obj.userData?.clickable !== false) {
       this.setSelected(obj);
-      this.app.cameraService.focusOn(obj);
+      // Focus camera on object
+      if (this.app.renderService) {
+        this.app.renderService.focusOnObject(obj);
+      }
     } else {
-      this.setSelected(null);
+      this.clear();
     }
+    this.app.renderService?.requestRender();
   }
 
   setHovered(obj) {
     if (obj === this._hovered) return;
     this._hovered = obj;
     this._applyEffects();
+    this.app.renderService?.requestRender();
   }
 
   setSelected(obj) {
@@ -178,51 +230,60 @@ export class SelectionService {
     this._applyEffects();
     const assetName = obj?.userData?.assetName || null;
     this.app.events.selectionChanged.invoke(assetName);
+    this.app.renderService?.requestRender();
   }
 
   clear() {
     this.setSelected(null);
   }
 
+  refresh() {
+    this._applyEffects();
+    this.app.renderService?.requestRender();
+  }
+
   _applyEffects() {
-    // Clear previous
+    // Clear previous hover
     if (this._prevHovered && this._prevHovered !== this._prevSelected) {
       setLayersRecursive(this._prevHovered, OUTLINE.hoverLayer, false);
       forEachMaterialInGroup(this._prevHovered, clearMaterialTint);
     }
+    // Clear previous selection
     if (this._prevSelected) {
       setLayersRecursive(this._prevSelected, OUTLINE.selectLayer, false);
       forEachMaterialInGroup(this._prevSelected, clearMaterialTint);
     }
 
-    // Apply selection
-    if (this._selected) {
-      if (this.enableSelectOutline) setLayersRecursive(this._selected, OUTLINE.selectLayer, true);
+    const curHover = this._hovered;
+    const curSelect = this._selected;
+
+    // Apply selection effects
+    if (curSelect) {
+      if (this.enableSelectOutline) {
+        setLayersRecursive(curSelect, OUTLINE.selectLayer, true);
+      }
       if (this.enableSelectTint) {
-        const assetName = this._selected.userData.assetName;
-        const unitOv = this.app.unitOverrides?.[assetName];
-        const color = unitOv?.tintColor
-          ? new THREE.Color(unitOv.tintColor) // converted previously? We'll assume unitOverrides contain THREE.Color?
-          : this._selected.userData.selectTintColor || SELECT_COLOR;
-        forEachMaterialInGroup(this._selected, (m) => setMaterialTint(m, color, SELECT_STRENGTH));
+        const assetName = curSelect.userData.assetName;
+        const unitOverride = this.app.unitOverrides?.[assetName];
+        const color = unitOverride?.tintColor || curSelect.userData.selectTintColor || SELECT_COLOR;
+        forEachMaterialInGroup(curSelect, (m) => setMaterialTint(m, color, SELECT_STRENGTH));
       }
     }
 
-    // Apply hover
-    if (this._hovered && this._hovered !== this._selected) {
-      if (this.enableHoverOutline) setLayersRecursive(this._hovered, OUTLINE.hoverLayer, true);
+    // Apply hover effects (only if different from selection)
+    if (curHover && curHover !== curSelect) {
+      if (this.enableHoverOutline) {
+        setLayersRecursive(curHover, OUTLINE.hoverLayer, true);
+      }
       if (this.enableHoverTint) {
-        const assetName = this._hovered.userData.assetName;
-        const unitOv = this.app.unitOverrides?.[assetName];
-        const color = unitOv?.tintColor
-          ? new THREE.Color(unitOv.tintColor)
-          : this._hovered.userData.hoverTintColor || HOVER_COLOR;
-        forEachMaterialInGroup(this._hovered, (m) => setMaterialTint(m, color, HOVER_STRENGTH));
+        const assetName = curHover.userData.assetName;
+        const unitOverride = this.app.unitOverrides?.[assetName];
+        const color = unitOverride?.tintColor || curHover.userData.hoverTintColor || HOVER_COLOR;
+        forEachMaterialInGroup(curHover, (m) => setMaterialTint(m, color, HOVER_STRENGTH));
       }
     }
 
-    this._prevHovered = this._hovered;
-    this._prevSelected = this._selected;
-    this.app.renderService.requestRender();
+    this._prevHovered = curHover;
+    this._prevSelected = curSelect;
   }
 }

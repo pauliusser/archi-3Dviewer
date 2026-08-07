@@ -1,18 +1,727 @@
+// src/services/AssetService.js
+
 import * as THREE from "three";
+import { DRACOLoader } from "three/examples/jsm/loaders/DRACOLoader.js";
+import { KTX2Loader } from "three/examples/jsm/loaders/KTX2Loader.js";
+import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { SplatMesh, PackedSplats } from "@sparkjsdev/spark";
 import { isInDB, getFromDB, saveToDb } from "../utils/indexedDB.js";
-import { requestRender } from "../renderScheduler.js"; // later use app.renderService
 
+/* ------------------------------------------------------------------ */
+//  Constants
+/* ------------------------------------------------------------------ */
+const LOG_SCALE_MIN = -12.0;
+const LOG_SCALE_RANGE = 21.0;
+
+/* ------------------------------------------------------------------ */
+//  Helper functions
+/* ------------------------------------------------------------------ */
+const readFloat16 = (lo, hi) => {
+  const uint16 = (hi << 8) | lo;
+  const s = (uint16 >> 15) & 1;
+  const e = (uint16 >> 10) & 0x1f;
+  const m = uint16 & 0x3ff;
+  if (e === 0) return 0;
+  if (e === 31) return NaN;
+  return (s ? -1 : 1) * (1 + m / 1024) * Math.pow(2, e - 15);
+};
+
+const decodeScale = (v) => {
+  if (v === 0) return 0.0;
+  const t = (v - 1) / 254.0;
+  return Math.exp(LOG_SCALE_MIN + t * LOG_SCALE_RANGE);
+};
+
+const decodePackedSplat = (bytes, offset) => {
+  const r = bytes[offset + 0] / 255;
+  const g = bytes[offset + 1] / 255;
+  const b = bytes[offset + 2] / 255;
+  const a = bytes[offset + 3] / 255;
+
+  const cx = readFloat16(bytes[offset + 4], bytes[offset + 5]);
+  const cy = readFloat16(bytes[offset + 6], bytes[offset + 7]);
+  const cz = readFloat16(bytes[offset + 8], bytes[offset + 9]);
+
+  const u = (bytes[offset + 10] / 255) * 2 - 1;
+  const v = (bytes[offset + 11] / 255) * 2 - 1;
+  const theta = (bytes[offset + 15] / 255) * Math.PI;
+
+  let z = 1 - Math.abs(u) - Math.abs(v);
+  let qx = u,
+    qy = v,
+    qz = z;
+
+  if (z < 0) {
+    const ox = qx;
+    qx = (1 - Math.abs(qy)) * Math.sign(ox);
+    qy = (1 - Math.abs(ox)) * Math.sign(qy);
+  }
+
+  const quat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(qx, qy, qz).normalize(), theta);
+
+  const sx = decodeScale(bytes[offset + 12]);
+  const sy = decodeScale(bytes[offset + 13]);
+  const sz = decodeScale(bytes[offset + 14]);
+
+  return {
+    position: new THREE.Vector3(cx, cy, cz),
+    scale: new THREE.Vector3(sx, sy, sz),
+    quaternion: quat,
+    alpha: a,
+    color: new THREE.Color(r, g, b),
+  };
+};
+
+const sanitizeKey = (fileName) => {
+  return fileName.replace(/[^a-zA-Z0-9_-]/g, "_").replace(/^_+|_+$/g, "");
+};
+
+const ensureAppModels = (app) => {
+  if (!app.models) app.models = {};
+};
+
+const resolveUrl = (template, app) => {
+  return template.replace("{serverUrl}", app.serverUrl).replace("{project}", app.project);
+};
+
+const transformFromConfig = (t) => {
+  if (!t) return {};
+  const out = {};
+  if (t.position) out.position = new THREE.Vector3(...t.position);
+  if (t.rotation) out.rotation = new THREE.Quaternion(...t.rotation);
+  if (t.scale) out.scale = new THREE.Vector3(...t.scale);
+  return out;
+};
+
+/* ------------------------------------------------------------------ */
+//  AssetService class
+/* ------------------------------------------------------------------ */
 export class AssetService {
   constructor(app) {
     this.app = app;
   }
 
-  async handleAsset({ storeName, fileName, url, loader, fetcher, transform = {} }) {
-    // identical to old handleAsset, but using this.app
-    // ... (copy from assetHandlers.js, adapt app references)
+  /* --------------- Loader Setup --------------- */
+  setupLoaders() {
+    const app = this.app;
+    const basePath = import.meta.env.BASE_URL || "/";
+
+    app.dracoLoader = new DRACOLoader();
+    app.dracoLoader.setDecoderPath(`${basePath}draco/`);
+    app.dracoLoader.setDecoderConfig({ type: "wasm" });
+
+    app.ktx2Loader = new KTX2Loader();
+    app.ktx2Loader.setTranscoderPath(`${basePath}basis/`);
+    app.ktx2Loader.detectSupport(app.renderer);
+
+    app.gltfLoader = new GLTFLoader();
+    app.gltfLoader.setDRACOLoader(app.dracoLoader);
+    app.gltfLoader.setKTX2Loader(app.ktx2Loader);
   }
 
-  // Specific fetchers and loaders for splats, GLB, etc. can be methods
-  // e.g., packSplatsFetcher, meshGlbLoader, etc.
+  /* --------------- Main Asset Pipeline --------------- */
+  async handleAsset({ storeName, fileName, url, loader, fetcher, transform = {} }) {
+    try {
+      let data;
+      const inDB = await isInDB(storeName, fileName, this.app);
+      const varName = sanitizeKey(fileName);
+
+      const defaultTr = {
+        position: new THREE.Vector3(0, 0, 0),
+        rotation: new THREE.Quaternion(0, 0, 0, 1),
+        scale: new THREE.Vector3(1, 1, 1),
+      };
+
+      const tr = {
+        position: transform.position ? transform.position.clone() : defaultTr.position.clone(),
+        rotation: transform.rotation ? transform.rotation.clone() : defaultTr.rotation.clone(),
+        scale: transform.scale ? transform.scale.clone() : defaultTr.scale.clone(),
+      };
+
+      if (transform.assetName) tr.assetName = transform.assetName;
+
+      if (inDB) {
+        data = await getFromDB(storeName, fileName);
+        await loader(data, this.app, varName, tr);
+      } else if (storeName === "splats" || storeName === "harmonics") {
+        const fetcherResp = await fetcher(url, this.app, varName, tr);
+        const { data: fetchedData, version } = fetcherResp;
+        await saveToDb(storeName, fileName, version, fetchedData);
+      } else {
+        const fetcherResp = await fetcher(url);
+        const { data: fetchedData, version } = fetcherResp;
+        await loader(fetchedData, this.app, varName, tr);
+        await saveToDb(storeName, fileName, version, fetchedData);
+      }
+
+      return data;
+    } catch (err) {
+      console.error(`Failed to handle asset "${fileName}"`, err);
+      throw err;
+    }
+  }
+
+  /* --------------- Progress Tracking --------------- */
+  calculateTotalItems(config) {
+    let total = 0;
+    for (const asset of config.assets || []) {
+      switch (asset.type) {
+        case "skybox":
+          total += 1;
+          break;
+        case "splats":
+          total += 1 + (asset.harmonics ? 1 : 0);
+          break;
+        case "glb_lod":
+          total += 2;
+          break;
+      }
+    }
+    return total;
+  }
+
+  /* --------------- High-level Asset Loaders --------------- */
+  async loadSkybox(asset) {
+    await this.handleAsset({
+      storeName: asset.storeName || "images",
+      fileName: asset.file,
+      url: resolveUrl(asset.url, this.app),
+      fetcher: this.imageFetcher.bind(this),
+      loader: this.skyboxLoader.bind(this),
+    });
+  }
+
+  async loadSplat(asset) {
+    const transform = transformFromConfig(asset.transform);
+    await this.handleAsset({
+      storeName: "splats",
+      fileName: asset.file,
+      baseName: asset.baseName,
+      url: resolveUrl(asset.url || `{serverUrl}/stream/{project}/${asset.file}`, this.app),
+      transform,
+      fetcher: this.packedSplatsFetcher.bind(this),
+      loader: this.packedSplatsLoader.bind(this),
+    });
+  }
+
+  async loadHarmonics(asset) {
+    await this.handleAsset({
+      storeName: "harmonics",
+      fileName: `${asset.baseName}.extra`,
+      baseName: asset.baseName,
+      url: resolveUrl(`{serverUrl}/stream/{project}/${asset.baseName}.extra`, this.app),
+      fetcher: this.sphericalHarmonicsFetcher.bind(this),
+      loader: this.sphericalHarmonicsLoader.bind(this),
+    });
+  }
+
+  async loadLowPoly(asset) {
+    const trans = transformFromConfig(asset.transform);
+    await this.loadGLB(asset.lowPoly, trans, asset.name);
+  }
+
+  async loadHighPoly(asset) {
+    const trans = transformFromConfig(asset.transform);
+    await this.loadGLB(asset.highPoly, trans, asset.name);
+    this.modelUnloader(asset.lowPoly);
+  }
+
+  /* --------------- Image Fetcher --------------- */
+  async imageFetcher(url) {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error("Image fetch failed");
+    const data = await response.blob();
+    const version = response.headers.get("X-File-Version");
+    return { data, version };
+  }
+
+  /* --------------- Skybox Loader --------------- */
+  skyboxLoader(data, app) {
+    return new Promise((resolve, reject) => {
+      let blob;
+      if (data instanceof Blob) {
+        blob = data;
+      } else if (data instanceof ArrayBuffer) {
+        blob = new Blob([data], { type: "image/jpeg" });
+      } else if (data instanceof Uint8Array) {
+        blob = new Blob([data.buffer], { type: "image/jpeg" });
+      } else {
+        reject(new Error("Unsupported data type for skybox loader"));
+        return;
+      }
+
+      const objectURL = URL.createObjectURL(blob);
+
+      app.textureLoader.load(
+        objectURL,
+        (texture) => {
+          texture.mapping = THREE.EquirectangularReflectionMapping;
+          texture.colorSpace = THREE.SRGBColorSpace;
+          texture.center.set(0.5, 0.5);
+          texture.rotation = Math.PI;
+          texture.needsUpdate = true;
+
+          app.scene.background = texture;
+          app.scene.environment = texture;
+
+          URL.revokeObjectURL(objectURL);
+          resolve(texture);
+        },
+        undefined,
+        (err) => {
+          URL.revokeObjectURL(objectURL);
+          reject(err);
+        },
+      );
+    });
+  }
+
+  /* --------------- Packed Splats Fetcher --------------- */
+  async packedSplatsFetcher(url, app, varName, transform) {
+    const { spark, scene } = app;
+    const baseVarName = varName.replace(/_psbin$/, "");
+    const splatMeshName = "splatMesh_" + baseVarName;
+    const packedSplats = new PackedSplats();
+
+    app[splatMeshName] = new SplatMesh({ packedSplats });
+    app[splatMeshName].position.copy(transform.position);
+    app[splatMeshName].quaternion.copy(transform.rotation);
+    app[splatMeshName].scale.copy(transform.scale);
+    scene.add(app[splatMeshName]);
+
+    app.loadedAssets[baseVarName] = app[splatMeshName];
+
+    // Dev GUI folder for splats
+    if (import.meta.env.DEV && app.gui) {
+      if (!app._splatsGuiFolder) {
+        app._splatsGuiFolder = app.gui.addFolder("Splats");
+        app._splatsGuiFolder.close();
+      }
+
+      const obj = app[splatMeshName];
+      const folder = app._splatsGuiFolder.addFolder(baseVarName);
+
+      folder.add(obj.position, "x").name("pos X").step(0.01);
+      folder.add(obj.position, "y").name("pos Y").step(0.01);
+      folder.add(obj.position, "z").name("pos Z").step(0.01);
+      folder.add(obj.rotation, "x").name("rot X").step(0.01);
+      folder.add(obj.rotation, "y").name("rot Y").step(0.01);
+      folder.add(obj.rotation, "z").name("rot Z").step(0.01);
+      folder.add(obj.scale, "x").name("scale X").step(0.01);
+      folder.add(obj.scale, "y").name("scale Y").step(0.01);
+      folder.add(obj.scale, "z").name("scale Z").step(0.01);
+
+      folder
+        .add(
+          {
+            save: () =>
+              app.saveTransform(baseVarName, {
+                position: obj.position.toArray(),
+                rotation: [obj.rotation.x, obj.rotation.y, obj.rotation.z],
+                scale: obj.scale.toArray(),
+              }),
+          },
+          "save",
+        )
+        .name("💾 Save");
+
+      folder.close();
+    }
+
+    const appendChunk = (bytes) => {
+      const count = bytes.length / 16;
+      for (let i = 0; i < count; i++) {
+        const splat = decodePackedSplat(bytes, i * 16);
+        packedSplats.pushSplat(splat.position, splat.scale, splat.quaternion, splat.alpha, splat.color);
+      }
+    };
+
+    const response = await fetch(url);
+    if (!response.ok) throw new Error("Failed to fetch splat stream");
+
+    const version = response.headers.get("X-File-Version");
+    const reader = response.body.getReader();
+    let pending = new Uint8Array();
+    let allBytes = new Uint8Array(0);
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+
+      const merged = new Uint8Array(pending.length + value.length);
+      merged.set(pending);
+      merged.set(value, pending.length);
+      pending = merged;
+
+      const splatCount = Math.floor(pending.length / 16);
+      if (!splatCount) continue;
+
+      const chunk = pending.slice(0, splatCount * 16);
+      pending = pending.slice(splatCount * 16);
+
+      appendChunk(chunk);
+
+      app[splatMeshName].updateVersion();
+      packedSplats.needsUpdate = true;
+      spark.update({ scene });
+      app.renderService.requestRender();
+
+      const combined = new Uint8Array(allBytes.length + chunk.length);
+      combined.set(allBytes);
+      combined.set(chunk, allBytes.length);
+      allBytes = combined;
+    }
+
+    return { data: allBytes, version: version };
+  }
+
+  /* --------------- Packed Splats Loader (from cache) --------------- */
+  packedSplatsLoader(data, app, varName, transform) {
+    const { spark, scene } = app;
+    const baseVarName = varName.replace(/_psbin$/, "");
+    const splatMeshName = "splatMesh_" + baseVarName;
+    const packedSplats = new PackedSplats();
+
+    app[splatMeshName] = new SplatMesh({ packedSplats });
+    app[splatMeshName].position.copy(transform.position);
+    app[splatMeshName].quaternion.copy(transform.rotation);
+    app[splatMeshName].scale.copy(transform.scale);
+    scene.add(app[splatMeshName]);
+
+    app.loadedAssets[baseVarName] = app[splatMeshName];
+
+    // Dev GUI folder for splats (from cache)
+    if (import.meta.env.DEV && app.gui) {
+      if (!app._splatsGuiFolder) {
+        app._splatsGuiFolder = app.gui.addFolder("Splats");
+        app._splatsGuiFolder.close();
+      }
+
+      const obj = app[splatMeshName];
+      const folder = app._splatsGuiFolder.addFolder(baseVarName);
+
+      folder.add(obj.position, "x").name("pos X").step(0.01);
+      folder.add(obj.position, "y").name("pos Y").step(0.01);
+      folder.add(obj.position, "z").name("pos Z").step(0.01);
+      folder.add(obj.rotation, "x").name("rot X").step(0.01);
+      folder.add(obj.rotation, "y").name("rot Y").step(0.01);
+      folder.add(obj.rotation, "z").name("rot Z").step(0.01);
+      folder.add(obj.scale, "x").name("scale X").step(0.01);
+      folder.add(obj.scale, "y").name("scale Y").step(0.01);
+      folder.add(obj.scale, "z").name("scale Z").step(0.01);
+
+      folder
+        .add(
+          {
+            save: () =>
+              app.saveTransform(baseVarName, {
+                position: obj.position.toArray(),
+                rotation: [obj.rotation.x, obj.rotation.y, obj.rotation.z],
+                scale: obj.scale.toArray(),
+              }),
+          },
+          "save",
+        )
+        .name("💾 Save");
+
+      folder.close();
+    }
+
+    const count = data.length / 16;
+    for (let i = 0; i < count; i++) {
+      const splat = decodePackedSplat(data, i * 16);
+      packedSplats.pushSplat(splat.position, splat.scale, splat.quaternion, splat.alpha, splat.color);
+    }
+
+    app[splatMeshName].updateVersion();
+    packedSplats.needsUpdate = true;
+    spark.update({ scene });
+    app.renderService.requestRender();
+  }
+
+  /* --------------- Spherical Harmonics Fetcher --------------- */
+  async sphericalHarmonicsFetcher(url, app, varName) {
+    const { spark, scene } = app;
+    const baseVarName = varName.replace(/_extra$/, "");
+    const splatMeshName = "splatMesh_" + baseVarName;
+    const packedSplats = app[splatMeshName].packedSplats;
+
+    const response = await fetch(url);
+    if (!response.ok) throw new Error("Failed to fetch .extra file");
+
+    const version = response.headers.get("X-File-Version");
+    const reader = response.body.getReader();
+    let buffer = new Uint8Array();
+    let headerParsed = false;
+
+    let shOffsets = { sh1: 0, sh2: 0, sh3: 0 };
+    let shLengths = { sh1: 0, sh2: 0, sh3: 0 };
+    let applied = { sh1: false, sh2: false, sh3: false };
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+
+      const combined = new Uint8Array(buffer.length + value.length);
+      combined.set(buffer);
+      combined.set(value, buffer.length);
+      buffer = combined;
+
+      if (!headerParsed && buffer.length >= 32) {
+        const view = new DataView(buffer.buffer);
+        const magic = view.getUint32(0, true);
+        if (magic !== 0x45585452) throw new Error("Invalid EXTRA file");
+
+        const version = view.getUint32(4, true);
+        if (version !== 1) throw new Error("Unsupported EXTRA version");
+
+        shOffsets.sh1 = view.getUint32(8, true);
+        shLengths.sh1 = view.getUint32(12, true);
+        shOffsets.sh2 = view.getUint32(16, true);
+        shLengths.sh2 = view.getUint32(20, true);
+        shOffsets.sh3 = view.getUint32(24, true);
+        shLengths.sh3 = view.getUint32(28, true);
+
+        headerParsed = true;
+      }
+
+      if (!headerParsed) continue;
+
+      for (const key of ["sh1", "sh2", "sh3"]) {
+        if (!applied[key] && buffer.length >= shOffsets[key] + shLengths[key] * 4) {
+          this._applySHChunk(
+            packedSplats,
+            key,
+            buffer,
+            shOffsets[key],
+            shLengths[key],
+            app[splatMeshName],
+            spark,
+            scene,
+            app,
+          );
+          applied[key] = true;
+        }
+        app.renderService.requestRender();
+      }
+    }
+
+    return { data: buffer, version: version };
+  }
+
+  /* --------------- Spherical Harmonics Loader (from cache) --------------- */
+  sphericalHarmonicsLoader(data, app, varName) {
+    const { spark, scene } = app;
+    const baseVarName = varName.replace(/_extra$/, "");
+    const splatMeshName = "splatMesh_" + baseVarName;
+
+    const packedSplats = app[splatMeshName].packedSplats;
+    if (data.length < 32) throw new Error("Invalid EXTRA data");
+
+    const view = new DataView(data.buffer);
+    const magic = view.getUint32(0, true);
+    if (magic !== 0x45585452) throw new Error("Invalid EXTRA file");
+
+    const version = view.getUint32(4, true);
+    if (version !== 1) throw new Error("Unsupported EXTRA version");
+
+    const shOffsets = {
+      sh1: view.getUint32(8, true),
+      sh2: view.getUint32(16, true),
+      sh3: view.getUint32(24, true),
+    };
+    const shLengths = {
+      sh1: view.getUint32(12, true),
+      sh2: view.getUint32(20, true),
+      sh3: view.getUint32(28, true),
+    };
+
+    for (const key of ["sh1", "sh2", "sh3"]) {
+      if (data.length >= shOffsets[key] + shLengths[key] * 4) {
+        this._applySHChunk(
+          packedSplats,
+          key,
+          data,
+          shOffsets[key],
+          shLengths[key],
+          app[splatMeshName],
+          spark,
+          scene,
+          app,
+        );
+      }
+    }
+  }
+
+  _applySHChunk(packedSplats, shKey, buffer, offset, length, splatMesh, spark, scene, app) {
+    const sh = new Uint32Array(buffer.buffer.slice(offset, offset + length * 4));
+    packedSplats.extra ??= {};
+    packedSplats.extra[shKey] = sh;
+
+    splatMesh.updateGenerator();
+    spark.update({ scene });
+    app.renderService.requestRender();
+  }
+
+  /* --------------- Mesh GLB Fetcher --------------- */
+  async meshGlbFetcher(url) {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error(`Failed to fetch GLB: ${url}`);
+    const arrayBuffer = await response.arrayBuffer();
+    const version = response.headers.get("X-File-Version");
+    return { data: arrayBuffer, version: version };
+  }
+
+  /* --------------- Mesh GLB Loader --------------- */
+  meshGlbLoader(data, app, varName = null, transform) {
+    const { scene, gltfLoader } = app;
+    ensureAppModels(app);
+
+    return new Promise((resolve, reject) => {
+      gltfLoader.parse(
+        data,
+        "",
+        (gltf) => {
+          const model = gltf.scene;
+          const assetName = transform?.assetName || null;
+
+          if (varName != null) {
+            model.userData.fileName = varName;
+            app.models[varName] = model;
+          }
+
+          model.position.copy(transform.position);
+          model.quaternion.copy(transform.rotation);
+          model.scale.copy(transform.scale);
+
+          // Clickable & hoverable
+          const assetConfig = assetName ? app.config?.assets?.find((a) => a.name === assetName) : null;
+          const clickable = assetConfig ? assetConfig.clickable !== false : true;
+
+          model.traverse((child) => {
+            if (clickable) child.layers.enable(2);
+            if (child.isMesh) {
+              child.material = Array.isArray(child.material)
+                ? child.material.map((m) => m.clone())
+                : child.material.clone();
+              child.userData.hoverable = clickable;
+            }
+          });
+          scene.add(model);
+
+          model.userData.selectableGroup = true;
+
+          // Colors (priority: iframe > scene-init.json > defaults)
+          if (assetName) {
+            model.userData.assetName = assetName;
+
+            // Iframe unit override
+            const iframeOverride = app.unitOverrides?.[assetName];
+            if (iframeOverride) {
+              model.userData.selectTintColor = new THREE.Color(iframeOverride.tint);
+              model.userData.selectOutlineColor = new THREE.Color(iframeOverride.outline);
+              model.userData.hoverTintColor = new THREE.Color(iframeOverride.tint);
+              model.userData.hoverOutlineColor = new THREE.Color(iframeOverride.outline);
+            }
+
+            // scene-init.json colours (only fill missing)
+            if (assetConfig?.color) {
+              const c = assetConfig.color;
+              if (c.hoverTint && !model.userData.hoverTintColor)
+                model.userData.hoverTintColor = new THREE.Color(c.hoverTint);
+              if (c.hoverOutline && !model.userData.hoverOutlineColor)
+                model.userData.hoverOutlineColor = new THREE.Color(c.hoverOutline);
+              if (c.selectTint && !model.userData.selectTintColor)
+                model.userData.selectTintColor = new THREE.Color(c.selectTint);
+              if (c.selectOutline && !model.userData.selectOutlineColor)
+                model.userData.selectOutlineColor = new THREE.Color(c.selectOutline);
+            }
+
+            // Clickable flag
+            if (assetConfig) {
+              model.userData.clickable = assetConfig.clickable !== false;
+            }
+
+            app.loadedAssets[assetName] = model;
+          }
+
+          // Dev GUI folder
+          if (assetName && import.meta.env.DEV && app.gui) {
+            if (!app._modelsGuiFolder) {
+              app._modelsGuiFolder = app.gui.addFolder("Models");
+              app._modelsGuiFolder.close();
+            }
+            const folder = app._modelsGuiFolder.addFolder(assetName);
+            folder.add(model.position, "x").name("pos X").step(0.01);
+            folder.add(model.position, "y").name("pos Y").step(0.01);
+            folder.add(model.position, "z").name("pos Z").step(0.01);
+            folder.add(model.rotation, "x").name("rot X").step(0.01);
+            folder.add(model.rotation, "y").name("rot Y").step(0.01);
+            folder.add(model.rotation, "z").name("rot Z").step(0.01);
+            folder.add(model.scale, "x").name("scale X").step(0.01);
+            folder.add(model.scale, "y").name("scale Y").step(0.01);
+            folder.add(model.scale, "z").name("scale Z").step(0.01);
+            folder
+              .add(
+                {
+                  save: () =>
+                    app.saveTransform(assetName, {
+                      position: model.position.toArray(),
+                      rotation: [model.rotation.x, model.rotation.y, model.rotation.z],
+                      scale: model.scale.toArray(),
+                    }),
+                },
+                "save",
+              )
+              .name("💾 Save");
+            folder.close();
+          }
+
+          app.renderService.requestRender();
+          resolve(model);
+        },
+        (err) => reject(err),
+      );
+    });
+  }
+
+  /* --------------- Model Unloader --------------- */
+  modelUnloader(fileName) {
+    const app = this.app;
+    if (!app.models) return;
+
+    const modelKey = sanitizeKey(fileName);
+    const model = app.models[modelKey];
+
+    if (!model) return;
+
+    app.scene.remove(model);
+    app.renderService.requestRender();
+
+    model.traverse((obj) => {
+      if (obj.isMesh) {
+        obj.geometry?.dispose();
+        if (Array.isArray(obj.material)) {
+          obj.material.forEach((mat) => mat.dispose());
+        } else {
+          obj.material?.dispose();
+        }
+      }
+    });
+
+    delete app.models[modelKey];
+  }
+
+  /* --------------- Internal GLB loader --------------- */
+  async loadGLB(fileName, transform, name) {
+    if (name) transform.assetName = name;
+    await this.handleAsset({
+      storeName: "models",
+      fileName,
+      transform,
+      url: `${this.app.serverUrl}/stream/${this.app.project}/${fileName}`,
+      fetcher: this.meshGlbFetcher.bind(this),
+      loader: this.meshGlbLoader.bind(this),
+    });
+  }
 }
