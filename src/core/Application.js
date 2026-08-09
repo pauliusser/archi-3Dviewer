@@ -141,10 +141,8 @@ export class Application {
     this.sizes.width = this.canvasParent.clientWidth;
     this.sizes.height = this.canvasParent.clientHeight;
 
-    // 2. Initialize IndexedDB cache (only if using server)
-    if (this.useServer) {
-      await initCache(this);
-    }
+    // 2. Skip IndexedDB init here - wait until we know the project
+    // (moved to loadProject)
 
     // 3. Create services
     this.progressService = new ProgressService(this);
@@ -172,6 +170,12 @@ export class Application {
 
   async loadProject(projectName) {
     this.project = projectName;
+
+    // Initialize IndexedDB now that we know the project name
+    if (this.useServer && !this._cacheInitialized) {
+      await initCache(this);
+      this._cacheInitialized = true;
+    }
 
     const configUrl = this.resolveFileUrl("scene-init.json");
     const res = await fetch(configUrl);

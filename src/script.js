@@ -13,6 +13,7 @@ const DEV_CONFIG = {
   const viewer = new Application(import.meta.env.DEV ? DEV_CONFIG : {});
   await viewer.init();
 
+  // Wait for iframe config
   const iframeData = await viewer.iframeService.waitForIframeConfig();
 
   if (iframeData) {
@@ -21,10 +22,12 @@ const DEV_CONFIG = {
   }
 
   if (!viewer.project) {
-    console.log("⏳ Waiting for project via iframe...");
+    console.log("⏳ No project set – waiting for iframe config...");
     return;
   }
 
   await viewer.loadProject(viewer.project);
   viewer.start();
+
+  console.log("✅ Viewer ready", viewer);
 })();

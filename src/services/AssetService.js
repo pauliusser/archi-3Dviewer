@@ -700,14 +700,34 @@ export class AssetService {
   /* --------------- camera confinement loader --------------- */
   async loadCameraConfinement(asset) {
     const app = this.app;
+    const storeName = "models"; // Store with other GLBs
+    const fileName = asset.file;
     const url = app.resolveFileUrl(asset.file);
 
-    // console.log("🔒 Fetching confinement mesh from:", url);
+    // Check cache first
+    let arrayBuffer;
+    if (app.useServer) {
+      const inDB = await isInDB(storeName, fileName, app);
+      if (inDB) {
+        console.log("🔒 Loading confinement from cache");
+        arrayBuffer = await getFromDB(storeName, fileName);
+      }
+    }
 
-    const response = await fetch(url);
-    if (!response.ok) throw new Error(`Failed to fetch confinement mesh: ${response.status}`);
-    const arrayBuffer = await response.arrayBuffer();
-    // console.log("🔒 Confinement mesh fetched, size:", arrayBuffer.byteLength);
+    if (!arrayBuffer) {
+      console.log("🔒 Fetching confinement from server");
+      const response = await fetch(url);
+      if (!response.ok) throw new Error(`Failed to fetch confinement mesh: ${response.status}`);
+      arrayBuffer = await response.arrayBuffer();
+
+      // Save to cache
+      if (app.useServer) {
+        const version = response.headers.get("X-File-Version");
+        if (version) {
+          await saveToDb(storeName, fileName, version, arrayBuffer);
+        }
+      }
+    }
 
     return new Promise((resolve, reject) => {
       app.gltfLoader.parse(
