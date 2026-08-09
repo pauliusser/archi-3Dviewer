@@ -10,9 +10,16 @@ export const ensureDBReady = async () => {
 };
 
 export const initCache = async (app) => {
+  // Only initialize if using server
+  if (!app.useServer) {
+    console.log("📦 IndexedDB cache skipped (local dev mode)");
+    return;
+  }
+
   dbReadyPromise = initIndexedDB(app.project);
-  fileVersionsReadyPromise = initFileVersions(app, dbReadyPromise); // pass promise
+  fileVersionsReadyPromise = initFileVersions(app, dbReadyPromise);
   await Promise.all([dbReadyPromise, fileVersionsReadyPromise]);
+  console.log("📦 IndexedDB cache initialized");
 };
 
 // IndexedDB init

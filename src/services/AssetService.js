@@ -6,6 +6,7 @@ import { KTX2Loader } from "three/examples/jsm/loaders/KTX2Loader.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { SplatMesh, PackedSplats } from "@sparkjsdev/spark";
 import { isInDB, getFromDB, saveToDb } from "../utils/indexedDB.js";
+import { MeshBVH } from "three-mesh-bvh";
 
 /* ------------------------------------------------------------------ */
 //  Constants
@@ -80,10 +81,6 @@ const ensureAppModels = (app) => {
   if (!app.models) app.models = {};
 };
 
-const resolveUrl = (template, app) => {
-  return template.replace("{serverUrl}", app.serverUrl).replace("{project}", app.project);
-};
-
 const transformFromConfig = (t) => {
   if (!t) return {};
   const out = {};
@@ -123,7 +120,6 @@ export class AssetService {
   async handleAsset({ storeName, fileName, url, loader, fetcher, transform = {} }) {
     try {
       let data;
-      const inDB = await isInDB(storeName, fileName, this.app);
       const varName = sanitizeKey(fileName);
 
       const defaultTr = {
@@ -140,18 +136,31 @@ export class AssetService {
 
       if (transform.assetName) tr.assetName = transform.assetName;
 
-      if (inDB) {
-        data = await getFromDB(storeName, fileName);
-        await loader(data, this.app, varName, tr);
-      } else if (storeName === "splats" || storeName === "harmonics") {
+      // Only check IndexedDB if we're using a server (caching is pointless without version headers)
+      if (this.app.useServer) {
+        const inDB = await isInDB(storeName, fileName, this.app);
+
+        if (inDB) {
+          data = await getFromDB(storeName, fileName);
+          await loader(data, this.app, varName, tr);
+          return data;
+        }
+      }
+
+      // Fetch from network
+      if (storeName === "splats" || storeName === "harmonics") {
         const fetcherResp = await fetcher(url, this.app, varName, tr);
         const { data: fetchedData, version } = fetcherResp;
-        await saveToDb(storeName, fileName, version, fetchedData);
+        if (this.app.useServer) {
+          await saveToDb(storeName, fileName, version, fetchedData);
+        }
       } else {
         const fetcherResp = await fetcher(url);
         const { data: fetchedData, version } = fetcherResp;
         await loader(fetchedData, this.app, varName, tr);
-        await saveToDb(storeName, fileName, version, fetchedData);
+        if (this.app.useServer) {
+          await saveToDb(storeName, fileName, version, fetchedData);
+        }
       }
 
       return data;
@@ -175,6 +184,9 @@ export class AssetService {
         case "glb_lod":
           total += 2;
           break;
+        case "glb_camera_confinement": // ← Add this
+          total += 1;
+          break;
       }
     }
     return total;
@@ -185,7 +197,7 @@ export class AssetService {
     await this.handleAsset({
       storeName: asset.storeName || "images",
       fileName: asset.file,
-      url: resolveUrl(asset.url, this.app),
+      url: this.app.resolveFileUrl(asset.file),
       fetcher: this.imageFetcher.bind(this),
       loader: this.skyboxLoader.bind(this),
     });
@@ -197,7 +209,7 @@ export class AssetService {
       storeName: "splats",
       fileName: asset.file,
       baseName: asset.baseName,
-      url: resolveUrl(asset.url || `{serverUrl}/stream/{project}/${asset.file}`, this.app),
+      url: this.app.resolveFileUrl(asset.file),
       transform,
       fetcher: this.packedSplatsFetcher.bind(this),
       loader: this.packedSplatsLoader.bind(this),
@@ -209,7 +221,7 @@ export class AssetService {
       storeName: "harmonics",
       fileName: `${asset.baseName}.extra`,
       baseName: asset.baseName,
-      url: resolveUrl(`{serverUrl}/stream/{project}/${asset.baseName}.extra`, this.app),
+      url: this.app.resolveFileUrl(`${asset.baseName}.extra`),
       fetcher: this.sphericalHarmonicsFetcher.bind(this),
       loader: this.sphericalHarmonicsLoader.bind(this),
     });
@@ -292,7 +304,7 @@ export class AssetService {
     app.loadedAssets[baseVarName] = app[splatMeshName];
 
     // Dev GUI folder for splats
-    if (import.meta.env.DEV && app.gui) {
+    if (app.isDev && app.gui) {
       if (!app._splatsGuiFolder) {
         app._splatsGuiFolder = app.gui.addFolder("Splats");
         app._splatsGuiFolder.close();
@@ -391,7 +403,7 @@ export class AssetService {
     app.loadedAssets[baseVarName] = app[splatMeshName];
 
     // Dev GUI folder for splats (from cache)
-    if (import.meta.env.DEV && app.gui) {
+    if (app.isDev && app.gui) {
       if (!app._splatsGuiFolder) {
         app._splatsGuiFolder = app.gui.addFolder("Splats");
         app._splatsGuiFolder.close();
@@ -646,7 +658,7 @@ export class AssetService {
           }
 
           // Dev GUI folder
-          if (assetName && import.meta.env.DEV && app.gui) {
+          if (assetName && app.isDev && app.gui) {
             if (!app._modelsGuiFolder) {
               app._modelsGuiFolder = app.gui.addFolder("Models");
               app._modelsGuiFolder.close();
@@ -685,6 +697,90 @@ export class AssetService {
     });
   }
 
+  /* --------------- camera confinement loader --------------- */
+  async loadCameraConfinement(asset) {
+    const app = this.app;
+    const url = app.resolveFileUrl(asset.file);
+
+    // console.log("🔒 Fetching confinement mesh from:", url);
+
+    const response = await fetch(url);
+    if (!response.ok) throw new Error(`Failed to fetch confinement mesh: ${response.status}`);
+    const arrayBuffer = await response.arrayBuffer();
+    // console.log("🔒 Confinement mesh fetched, size:", arrayBuffer.byteLength);
+
+    return new Promise((resolve, reject) => {
+      app.gltfLoader.parse(
+        arrayBuffer,
+        "",
+        (gltf) => {
+          // console.log("🔒 Confinement GLB parsed, scene:", gltf.scene);
+
+          let mesh = gltf.scene.children[0];
+          if (mesh.isGroup) {
+            mesh.traverse((child) => {
+              if (child.isMesh && !app.confinementService.mesh) {
+                app.confinementService.mesh = child;
+              }
+            });
+          } else if (mesh.isMesh) {
+            app.confinementService.mesh = mesh;
+          }
+
+          const confinementMesh = app.confinementService.mesh;
+          // console.log("🔒 Confinement mesh found:", !!confinementMesh);
+
+          if (!confinementMesh) {
+            console.warn("No mesh found in confinement GLB");
+            resolve(null);
+            return;
+          }
+
+          if (!confinementMesh.geometry.attributes.normal) {
+            confinementMesh.geometry.computeVertexNormals();
+          }
+
+          confinementMesh.material = new THREE.MeshStandardMaterial({
+            color: 0x0000ff,
+            wireframe: true,
+            transparent: true,
+            opacity: 0.3,
+            side: THREE.DoubleSide,
+            flatShading: false,
+          });
+          confinementMesh.visible = false;
+          app.scene.add(gltf.scene);
+          app.confinementMesh = confinementMesh;
+
+          const geom = confinementMesh.geometry;
+          // console.log("🔒 Geometry:", geom);
+          // console.log("🔒 Has index:", !!geom.index);
+
+          if (!geom.index) {
+            geom.toIndexed();
+            // console.log("🔒 Converted to indexed geometry");
+          }
+
+          geom.computeBoundingBox();
+          // console.log("🔒 Bounding box:", geom.boundingBox);
+
+          app.confinementService.bvh = new MeshBVH(geom);
+          confinementMesh.geometry.boundsTree = app.confinementService.bvh;
+
+          // console.log("🔒 BVH created:", !!app.confinementService.bvh);
+          // console.log("🔒 ConfinementService.mesh:", !!app.confinementService.mesh);
+          // console.log("🔒 ConfinementService.bvh:", !!app.confinementService.bvh);
+
+          resolve(confinementMesh);
+        },
+        (error) => {
+          console.error("🔒 Failed to parse confinement mesh:", error);
+          reject(error);
+        },
+      );
+    });
+  }
+
   /* --------------- Model Unloader --------------- */
   modelUnloader(fileName) {
     const app = this.app;
@@ -719,7 +815,7 @@ export class AssetService {
       storeName: "models",
       fileName,
       transform,
-      url: `${this.app.serverUrl}/stream/${this.app.project}/${fileName}`,
+      url: this.app.resolveFileUrl(fileName),
       fetcher: this.meshGlbFetcher.bind(this),
       loader: this.meshGlbLoader.bind(this),
     });

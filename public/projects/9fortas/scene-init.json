@@ -12,11 +12,15 @@
   },
   "assets": [
     {
+      "type": "glb_camera_confinement",
+      "name": "camera_confinement",
+      "file": "camera_confinement.glb"
+    },
+    {
       "type": "skybox",
       "name": "panorama",
       "file": "panorama.jpg",
-      "storeName": "images",
-      "url": "{serverUrl}/stream/{project}/panorama.jpg"
+      "storeName": "images"
     },
     {
       "type": "glb_lod",

@@ -8,53 +8,106 @@ export class ProjectLoader {
   async load(config) {
     const assets = config.assets || [];
 
-    // Calculate total items for progress tracking
     const total = this.app.assetService.calculateTotalItems(config);
     this.app.loadProgress.itemsTotal = total;
     this.app.loadProgress.itemsLoaded = 0;
 
-    // Phase 1: Load skybox, splats, and low-poly GLBs
-    const lowPolyPromises = [];
+    const skyboxes = [];
     const glbLodAssets = [];
+    const splatAssets = [];
+    let confinementAsset = null;
+
+    console.log(
+      "📦 Processing assets:",
+      assets.map((a) => `${a.type} (${a.name || a.file})`),
+    );
 
     for (const asset of assets) {
       switch (asset.type) {
         case "skybox":
-          await this.app.assetService.loadSkybox(asset);
-          this._markProgress();
+          skyboxes.push(asset);
           break;
-
         case "splats":
-          await this.app.assetService.loadSplat(asset);
-          this._markProgress();
-          if (asset.harmonics) {
-            await this.app.assetService.loadHarmonics(asset);
-            this._markProgress();
-          }
+          splatAssets.push(asset);
           break;
-
         case "glb_lod":
-          lowPolyPromises.push(this.app.assetService.loadLowPoly(asset));
           glbLodAssets.push(asset);
           break;
+        case "glb_camera_confinement":
+          // console.log("🔒 Found confinement asset:", asset.name);
+          confinementAsset = asset;
+          break;
+        default:
+          console.warn("⚠ Unknown asset type:", asset.type);
       }
     }
 
-    // Wait for all low-poly models
-    await Promise.all(lowPolyPromises);
-    lowPolyPromises.forEach(() => this._markProgress());
+    const streams = [];
 
-    // Phase 2: Load high-poly and unload low-poly
-    const highPolyPromises = glbLodAssets.map((asset) => this.app.assetService.loadHighPoly(asset));
-    await Promise.all(highPolyPromises);
-    highPolyPromises.forEach(() => this._markProgress());
+    // Stream 1: Skyboxes
+    if (skyboxes.length > 0) {
+      streams.push(
+        Promise.all(
+          skyboxes.map((asset) => this.app.assetService.loadSkybox(asset).then(() => this._markProgress())),
+        ),
+      );
+    }
 
+    // Stream 2: Confinement mesh (load early)
+    if (confinementAsset) {
+      streams.push(
+        this.app.assetService.loadCameraConfinement(confinementAsset).then(() => {
+          // console.log("🔒 Confinement asset loaded and BVH ready");
+          this._markProgress();
+        }),
+      );
+    }
+
+    // Stream 3: GLB LOD models
+    if (glbLodAssets.length > 0) {
+      streams.push(this._loadGlbLodAssets(glbLodAssets));
+    }
+
+    // Stream 4: Splats + harmonics
+    if (splatAssets.length > 0) {
+      streams.push(this._loadSplatAssets(splatAssets));
+    }
+
+    await Promise.all(streams);
+
+    console.log("✅ All assets loaded");
     this.app.loadProgress.isLoading = false;
     this.app.events.assetsComplete.invoke();
   }
 
+  async _loadGlbLodAssets(assets) {
+    const lowPolyPromises = assets.map((asset) =>
+      this.app.assetService.loadLowPoly(asset).then(() => {
+        this._markProgress();
+        return this.app.assetService.loadHighPoly(asset).then(() => this._markProgress());
+      }),
+    );
+
+    await Promise.all(lowPolyPromises);
+  }
+
+  async _loadSplatAssets(assets) {
+    const splatPromises = assets.map(async (asset) => {
+      await this.app.assetService.loadSplat(asset);
+      this._markProgress();
+
+      if (asset.harmonics) {
+        await this.app.assetService.loadHarmonics(asset);
+        this._markProgress();
+      }
+    });
+
+    await Promise.all(splatPromises);
+  }
+
   _markProgress() {
     this.app.loadProgress.itemsLoaded++;
+    // console.log(`📈 Progress: ${this.app.loadProgress.itemsLoaded}/${this.app.loadProgress.itemsTotal}`);
     if (this.app.progressService) {
       this.app.progressService.update();
     }

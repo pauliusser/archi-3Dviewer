@@ -147,7 +147,7 @@ export class RenderService {
     app.renderer.render(app.scene, app.camera);
 
     // Dev GUI live update
-    if (import.meta.env.DEV && app.gui) {
+    if (app.isDev && app.gui) {
       app.gui.controllers.forEach((c) => c.updateDisplay());
     }
 

@@ -6,7 +6,7 @@ export class GuiService {
   }
 
   async setup() {
-    if (!import.meta.env.DEV) return;
+    if (!this.app.isDev) return;
 
     const app = this.app;
     if (app.gui) app.gui.destroy();
