@@ -56,10 +56,16 @@ export class ProjectLoader {
     // Stream 2: Confinement mesh (load early)
     if (confinementAsset) {
       streams.push(
-        this.app.assetService.loadCameraConfinement(confinementAsset).then(() => {
-          // console.log("🔒 Confinement asset loaded and BVH ready");
-          this._markProgress();
-        }),
+        this.app.assetService
+          .loadCameraConfinement(confinementAsset)
+          .then(() => {
+            console.log("🔒 Confinement asset loaded");
+            this._markProgress();
+          })
+          .catch((err) => {
+            console.warn("🔒 Confinement mesh not available:", err.message);
+            this._markProgress(); // Still mark progress even if it fails
+          }),
       );
     }
 
@@ -95,10 +101,12 @@ export class ProjectLoader {
     const splatPromises = assets.map(async (asset) => {
       await this.app.assetService.loadSplat(asset);
       this._markProgress();
+      this.app.renderService.requestRender(); // ← Force render after splat
 
       if (asset.harmonics) {
         await this.app.assetService.loadHarmonics(asset);
         this._markProgress();
+        this.app.renderService.requestRender(); // ← Force render after harmonics
       }
     });
 

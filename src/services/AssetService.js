@@ -135,6 +135,7 @@ export class AssetService {
       };
 
       if (transform.assetName) tr.assetName = transform.assetName;
+      if (transform.angle !== undefined) tr.angle = transform.angle;
 
       // Only check IndexedDB if we're using a server (caching is pointless without version headers)
       if (this.app.useServer) {
@@ -194,13 +195,64 @@ export class AssetService {
 
   /* --------------- High-level Asset Loaders --------------- */
   async loadSkybox(asset) {
+    const transform = {
+      assetName: asset.name,
+      angle: asset.angle, // Pass angle from config
+    };
+
     await this.handleAsset({
       storeName: asset.storeName || "images",
       fileName: asset.file,
       url: this.app.resolveFileUrl(asset.file),
       fetcher: this.imageFetcher.bind(this),
       loader: this.skyboxLoader.bind(this),
+      transform,
     });
+  }
+
+  _applySkyboxGUI(texture, assetName) {
+    const app = this.app;
+    if (!app.isDev || !app.gui) return;
+
+    if (!app._skyboxGuiFolder) {
+      app._skyboxGuiFolder = app.gui.addFolder("Skybox");
+      app._skyboxGuiFolder.close();
+    }
+
+    const folder = app._skyboxGuiFolder;
+
+    // Clear previous controllers to avoid duplicates on reload
+    folder.controllers.forEach((c) => c.destroy());
+    folder.controllers = [];
+
+    const params = {
+      angle: THREE.MathUtils.radToDeg(texture.rotation),
+    };
+
+    folder
+      .add(params, "angle")
+      .name("Rotation °")
+      .min(0)
+      .max(360)
+      .step(1)
+      .listen() // ← Live update the displayed value
+      .onChange((value) => {
+        texture.rotation = THREE.MathUtils.degToRad(value);
+        texture.needsUpdate = true;
+        app.renderService.requestRender();
+      });
+
+    folder
+      .add(
+        {
+          save: () =>
+            app.saveTransform("skybox", {
+              angle: params.angle,
+            }),
+        },
+        "save",
+      )
+      .name("💾 Save Skybox");
   }
 
   async loadSplat(asset) {
@@ -248,7 +300,7 @@ export class AssetService {
   }
 
   /* --------------- Skybox Loader --------------- */
-  skyboxLoader(data, app) {
+  skyboxLoader(data, app, varName, transform) {
     return new Promise((resolve, reject) => {
       let blob;
       if (data instanceof Blob) {
@@ -263,29 +315,109 @@ export class AssetService {
       }
 
       const objectURL = URL.createObjectURL(blob);
+      const angleDeg = transform?.angle ?? 0;
 
-      app.textureLoader.load(
-        objectURL,
-        (texture) => {
-          texture.mapping = THREE.EquirectangularReflectionMapping;
-          texture.colorSpace = THREE.SRGBColorSpace;
-          texture.center.set(0.5, 0.5);
-          texture.rotation = Math.PI;
-          texture.needsUpdate = true;
+      const img = new Image();
+      img.onload = () => {
+        const texture = new THREE.Texture(img);
+        texture.mapping = THREE.EquirectangularReflectionMapping;
+        texture.colorSpace = THREE.SRGBColorSpace;
+        texture.needsUpdate = true;
 
-          app.scene.background = texture;
-          app.scene.environment = texture;
+        app.scene.background = texture;
+        app.scene.environment = texture;
+        app._skyboxTexture = texture;
+        app._skyboxSource = img;
+        app._skyboxAngleDeg = angleDeg;
 
-          URL.revokeObjectURL(objectURL);
-          resolve(texture);
-        },
-        undefined,
-        (err) => {
-          URL.revokeObjectURL(objectURL);
-          reject(err);
-        },
-      );
+        // Apply initial rotation
+        if (angleDeg !== 0) {
+          this._rotateSkybox(angleDeg);
+        }
+
+        this._applySkyboxGUI(angleDeg);
+
+        URL.revokeObjectURL(objectURL);
+        resolve(texture);
+      };
+
+      img.src = objectURL;
     });
+  }
+
+  _rotateSkybox(angleDeg) {
+    const app = this.app;
+    const img = app._skyboxSource;
+
+    if (!img) return;
+
+    const canvas = document.createElement("canvas");
+    canvas.width = img.width;
+    canvas.height = img.height;
+    const ctx = canvas.getContext("2d");
+    const shiftX = (angleDeg / 360) * img.width;
+    ctx.drawImage(img, -shiftX, 0);
+    ctx.drawImage(img, img.width - shiftX, 0);
+
+    // Create a completely new texture
+    const newTexture = new THREE.Texture(canvas);
+    newTexture.mapping = THREE.EquirectangularReflectionMapping;
+    newTexture.colorSpace = THREE.SRGBColorSpace;
+    newTexture.needsUpdate = true;
+
+    app.scene.background = newTexture;
+    app.scene.environment = newTexture;
+    app._skyboxTexture = newTexture;
+    app._skyboxAngleDeg = angleDeg;
+    app.renderService.requestRender();
+  }
+
+  _applySkyboxGUI(initialAngle) {
+    const app = this.app;
+    if (!app.isDev || !app.gui) return;
+
+    if (!app._skyboxGuiFolder) {
+      app._skyboxGuiFolder = app.gui.addFolder("Skybox");
+      app._skyboxGuiFolder.close();
+    }
+
+    const folder = app._skyboxGuiFolder;
+
+    // Remove existing controllers safely
+    while (folder.controllers.length > 0) {
+      folder.controllers[0].destroy();
+    }
+
+    if (!app._skyboxParams) {
+      app._skyboxParams = { angle: initialAngle };
+    }
+    app._skyboxParams.angle = initialAngle;
+
+    folder
+      .add(app._skyboxParams, "angle")
+      .name("Rotation °")
+      .min(0)
+      .max(360)
+      .step(1)
+      .onChange((value) => {
+        this._rotateSkybox(value);
+      });
+
+    folder
+      .add(
+        {
+          save: () => {
+            const angle = app._skyboxParams.angle;
+            const skyboxAsset = app.config?.assets?.find((a) => a.type === "skybox");
+            if (skyboxAsset) {
+              skyboxAsset.angle = angle;
+            }
+            app.saveTransform("skybox", { angle });
+          },
+        },
+        "save",
+      )
+      .name("💾 Save Skybox");
   }
 
   /* --------------- Packed Splats Fetcher --------------- */
@@ -375,7 +507,7 @@ export class AssetService {
 
       app[splatMeshName].updateVersion();
       packedSplats.needsUpdate = true;
-      spark.update({ scene });
+      spark.update({ scene, camera: app.camera });
       app.renderService.requestRender();
 
       const combined = new Uint8Array(allBytes.length + chunk.length);
@@ -447,7 +579,7 @@ export class AssetService {
 
     app[splatMeshName].updateVersion();
     packedSplats.needsUpdate = true;
-    spark.update({ scene });
+    spark.update({ scene, camera: app.camera });
     app.renderService.requestRender();
   }
 
@@ -571,7 +703,7 @@ export class AssetService {
     packedSplats.extra[shKey] = sh;
 
     splatMesh.updateGenerator();
-    spark.update({ scene });
+    spark.update({ scene, camera: app.camera });
     app.renderService.requestRender();
   }
 
@@ -585,6 +717,8 @@ export class AssetService {
   }
 
   /* --------------- Mesh GLB Loader --------------- */
+  // src/services/AssetService.js
+
   meshGlbLoader(data, app, varName = null, transform) {
     const { scene, gltfLoader } = app;
     ensureAppModels(app);
@@ -597,96 +731,60 @@ export class AssetService {
           const model = gltf.scene;
           const assetName = transform?.assetName || null;
 
+          // Register model
           if (varName != null) {
             model.userData.fileName = varName;
             app.models[varName] = model;
           }
 
+          // Apply transform
           model.position.copy(transform.position);
           model.quaternion.copy(transform.rotation);
           model.scale.copy(transform.scale);
 
-          // Clickable & hoverable
+          // Get configs
           const assetConfig = assetName ? app.config?.assets?.find((a) => a.name === assetName) : null;
-          const clickable = assetConfig ? assetConfig.clickable !== false : true;
+          const iframeOverride = assetName ? app.unitOverrides?.[assetName] : null;
 
+          // Determine clickable (priority: iframe > scene-init.json > default true)
+          const clickable =
+            iframeOverride?.clickable !== undefined
+              ? iframeOverride.clickable
+              : assetConfig?.clickable !== false;
+
+          // Apply per-child settings
           model.traverse((child) => {
-            if (clickable) child.layers.enable(2);
             if (child.isMesh) {
+              // Clone materials to avoid shared state
               child.material = Array.isArray(child.material)
                 ? child.material.map((m) => m.clone())
                 : child.material.clone();
+
+              // Set hoverable flag
               child.userData.hoverable = clickable;
             }
-          });
-          scene.add(model);
 
+            // Set layer 2 for raycasting
+            if (clickable) {
+              child.layers.enable(2);
+            } else {
+              child.layers.disable(2);
+            }
+          });
+
+          scene.add(model);
           model.userData.selectableGroup = true;
 
-          // Colors (priority: iframe > scene-init.json > defaults)
+          // Apply colors and metadata
           if (assetName) {
             model.userData.assetName = assetName;
+            model.userData.clickable = clickable;
 
-            // Iframe unit override
-            const iframeOverride = app.unitOverrides?.[assetName];
-            if (iframeOverride) {
-              model.userData.selectTintColor = new THREE.Color(iframeOverride.tint);
-              model.userData.selectOutlineColor = new THREE.Color(iframeOverride.outline);
-              model.userData.hoverTintColor = new THREE.Color(iframeOverride.tint);
-              model.userData.hoverOutlineColor = new THREE.Color(iframeOverride.outline);
-            }
-
-            // scene-init.json colours (only fill missing)
-            if (assetConfig?.color) {
-              const c = assetConfig.color;
-              if (c.hoverTint && !model.userData.hoverTintColor)
-                model.userData.hoverTintColor = new THREE.Color(c.hoverTint);
-              if (c.hoverOutline && !model.userData.hoverOutlineColor)
-                model.userData.hoverOutlineColor = new THREE.Color(c.hoverOutline);
-              if (c.selectTint && !model.userData.selectTintColor)
-                model.userData.selectTintColor = new THREE.Color(c.selectTint);
-              if (c.selectOutline && !model.userData.selectOutlineColor)
-                model.userData.selectOutlineColor = new THREE.Color(c.selectOutline);
-            }
-
-            // Clickable flag
-            if (assetConfig) {
-              model.userData.clickable = assetConfig.clickable !== false;
-            }
+            // Priority: iframe override > scene-init.json > defaults
+            this._applyModelColors(model, iframeOverride, assetConfig);
+            this._applyModelGUI(model, assetName);
 
             app.loadedAssets[assetName] = model;
-          }
-
-          // Dev GUI folder
-          if (assetName && app.isDev && app.gui) {
-            if (!app._modelsGuiFolder) {
-              app._modelsGuiFolder = app.gui.addFolder("Models");
-              app._modelsGuiFolder.close();
-            }
-            const folder = app._modelsGuiFolder.addFolder(assetName);
-            folder.add(model.position, "x").name("pos X").step(0.01);
-            folder.add(model.position, "y").name("pos Y").step(0.01);
-            folder.add(model.position, "z").name("pos Z").step(0.01);
-            folder.add(model.rotation, "x").name("rot X").step(0.01);
-            folder.add(model.rotation, "y").name("rot Y").step(0.01);
-            folder.add(model.rotation, "z").name("rot Z").step(0.01);
-            folder.add(model.scale, "x").name("scale X").step(0.01);
-            folder.add(model.scale, "y").name("scale Y").step(0.01);
-            folder.add(model.scale, "z").name("scale Z").step(0.01);
-            folder
-              .add(
-                {
-                  save: () =>
-                    app.saveTransform(assetName, {
-                      position: model.position.toArray(),
-                      rotation: [model.rotation.x, model.rotation.y, model.rotation.z],
-                      scale: model.scale.toArray(),
-                    }),
-                },
-                "save",
-              )
-              .name("💾 Save");
-            folder.close();
           }
 
           app.renderService.requestRender();
@@ -697,14 +795,139 @@ export class AssetService {
     });
   }
 
+  /**
+   * Apply tint/outline colors with priority: iframe > scene-init.json > defaults
+   */
+  _applyModelColors(model, iframeOverride, assetConfig) {
+    // Iframe overrides (highest priority)
+    if (iframeOverride) {
+      const tint = new THREE.Color(iframeOverride.tint);
+      const outline = new THREE.Color(iframeOverride.outline || iframeOverride.tint);
+
+      model.userData.selectTintColor = tint;
+      model.userData.selectOutlineColor = outline;
+      model.userData.hoverTintColor = tint;
+      model.userData.hoverOutlineColor = outline;
+    }
+
+    // scene-init.json colors (fill missing)
+    if (assetConfig?.color) {
+      const c = assetConfig.color;
+      if (c.hoverTint && !model.userData.hoverTintColor)
+        model.userData.hoverTintColor = new THREE.Color(c.hoverTint);
+      if (c.hoverOutline && !model.userData.hoverOutlineColor)
+        model.userData.hoverOutlineColor = new THREE.Color(c.hoverOutline);
+      if (c.selectTint && !model.userData.selectTintColor)
+        model.userData.selectTintColor = new THREE.Color(c.selectTint);
+      if (c.selectOutline && !model.userData.selectOutlineColor)
+        model.userData.selectOutlineColor = new THREE.Color(c.selectOutline);
+    }
+  }
+
+  /**
+   * Add dev GUI folder for model transforms
+   */
+  _applyModelGUI(model, assetName) {
+    const app = this.app;
+    if (!app.isDev || !app.gui) return;
+
+    if (!app._modelsGuiFolder) {
+      app._modelsGuiFolder = app.gui.addFolder("Models");
+      app._modelsGuiFolder.close();
+    }
+
+    const folder = app._modelsGuiFolder.addFolder(assetName);
+
+    folder.add(model.position, "x").name("pos X").step(0.01);
+    folder.add(model.position, "y").name("pos Y").step(0.01);
+    folder.add(model.position, "z").name("pos Z").step(0.01);
+    folder.add(model.rotation, "x").name("rot X").step(0.01);
+    folder.add(model.rotation, "y").name("rot Y").step(0.01);
+    folder.add(model.rotation, "z").name("rot Z").step(0.01);
+    folder.add(model.scale, "x").name("scale X").step(0.01);
+    folder.add(model.scale, "y").name("scale Y").step(0.01);
+    folder.add(model.scale, "z").name("scale Z").step(0.01);
+
+    folder.close();
+  }
+
+  _applySplatGUI(splatMesh, baseVarName) {
+    const app = this.app;
+    if (!app.isDev || !app.gui) return;
+
+    if (!app._splatsGuiFolder) {
+      app._splatsGuiFolder = app.gui.addFolder("Splats");
+      app._splatsGuiFolder.close();
+    }
+
+    const folder = app._splatsGuiFolder.addFolder(baseVarName);
+
+    folder.add(splatMesh.position, "x").name("pos X").step(0.01);
+    folder.add(splatMesh.position, "y").name("pos Y").step(0.01);
+    folder.add(splatMesh.position, "z").name("pos Z").step(0.01);
+    folder.add(splatMesh.rotation, "x").name("rot X").step(0.01);
+    folder.add(splatMesh.rotation, "y").name("rot Y").step(0.01);
+    folder.add(splatMesh.rotation, "z").name("rot Z").step(0.01);
+    folder.add(splatMesh.scale, "x").name("scale X").step(0.01);
+    folder.add(splatMesh.scale, "y").name("scale Y").step(0.01);
+    folder.add(splatMesh.scale, "z").name("scale Z").step(0.01);
+
+    folder.close();
+  }
+
+  _applySkyboxGUI(initialAngle) {
+    const app = this.app;
+    if (!app.isDev || !app.gui) return;
+
+    if (!app._skyboxGuiFolder) {
+      app._skyboxGuiFolder = app.gui.addFolder("Skybox");
+      app._skyboxGuiFolder.close();
+    }
+
+    const folder = app._skyboxGuiFolder;
+
+    while (folder.controllers.length > 0) {
+      folder.controllers[0].destroy();
+    }
+
+    if (!app._skyboxParams) {
+      app._skyboxParams = { angle: initialAngle };
+    }
+    app._skyboxParams.angle = initialAngle;
+
+    folder
+      .add(app._skyboxParams, "angle")
+      .name("Rotation °")
+      .min(0)
+      .max(360)
+      .step(1)
+      .onChange((value) => {
+        this._rotateSkybox(value);
+      });
+
+    folder.close();
+  }
+
   /* --------------- camera confinement loader --------------- */
   async loadCameraConfinement(asset) {
     const app = this.app;
-    const storeName = "models"; // Store with other GLBs
+    const storeName = "models";
     const fileName = asset.file;
     const url = app.resolveFileUrl(asset.file);
 
-    // Check cache first
+    // Parse transform from config
+    const transform = {
+      position: asset.transform?.position
+        ? new THREE.Vector3(...asset.transform.position)
+        : new THREE.Vector3(0, 0, 0),
+      rotation: asset.transform?.rotation
+        ? new THREE.Quaternion(...asset.transform.rotation)
+        : new THREE.Quaternion(0, 0, 0, 1),
+      scale: asset.transform?.scale
+        ? new THREE.Vector3(...asset.transform.scale)
+        : new THREE.Vector3(1, 1, 1),
+    };
+
     let arrayBuffer;
     if (app.useServer) {
       const inDB = await isInDB(storeName, fileName, app);
@@ -720,7 +943,6 @@ export class AssetService {
       if (!response.ok) throw new Error(`Failed to fetch confinement mesh: ${response.status}`);
       arrayBuffer = await response.arrayBuffer();
 
-      // Save to cache
       if (app.useServer) {
         const version = response.headers.get("X-File-Version");
         if (version) {
@@ -734,8 +956,6 @@ export class AssetService {
         arrayBuffer,
         "",
         (gltf) => {
-          // console.log("🔒 Confinement GLB parsed, scene:", gltf.scene);
-
           let mesh = gltf.scene.children[0];
           if (mesh.isGroup) {
             mesh.traverse((child) => {
@@ -748,13 +968,16 @@ export class AssetService {
           }
 
           const confinementMesh = app.confinementService.mesh;
-          // console.log("🔒 Confinement mesh found:", !!confinementMesh);
-
           if (!confinementMesh) {
             console.warn("No mesh found in confinement GLB");
             resolve(null);
             return;
           }
+
+          // Apply transform to the parent scene (not just the mesh)
+          gltf.scene.position.copy(transform.position);
+          gltf.scene.quaternion.copy(transform.rotation);
+          gltf.scene.scale.copy(transform.scale);
 
           if (!confinementMesh.geometry.attributes.normal) {
             confinementMesh.geometry.computeVertexNormals();
@@ -773,24 +996,13 @@ export class AssetService {
           app.confinementMesh = confinementMesh;
 
           const geom = confinementMesh.geometry;
-          // console.log("🔒 Geometry:", geom);
-          // console.log("🔒 Has index:", !!geom.index);
-
-          if (!geom.index) {
-            geom.toIndexed();
-            // console.log("🔒 Converted to indexed geometry");
-          }
-
+          if (!geom.index) geom.toIndexed();
           geom.computeBoundingBox();
-          // console.log("🔒 Bounding box:", geom.boundingBox);
 
           app.confinementService.bvh = new MeshBVH(geom);
           confinementMesh.geometry.boundsTree = app.confinementService.bvh;
 
-          // console.log("🔒 BVH created:", !!app.confinementService.bvh);
-          // console.log("🔒 ConfinementService.mesh:", !!app.confinementService.mesh);
-          // console.log("🔒 ConfinementService.bvh:", !!app.confinementService.bvh);
-
+          console.log("🔒 Confinement mesh loaded with transform:", transform);
           resolve(confinementMesh);
         },
         (error) => {

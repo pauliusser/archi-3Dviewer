@@ -15,8 +15,11 @@ export class ConfinementService {
   }
 
   setup() {
-    // console.log("🔒 ConfinementService.setup() - waiting for mesh to be loaded by AssetService");
-    this.app.controls.addEventListener("change", () => this.check());
+    // Only set up listener - mesh loading is handled by AssetService if asset exists
+    if (this.app.controls) {
+      this.app.controls.addEventListener("change", () => this.check());
+    }
+    console.log("🔒 ConfinementService ready (mesh optional)");
   }
 
   check() {

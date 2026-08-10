@@ -138,14 +138,35 @@ export class SelectionService {
     });
 
     window.addEventListener("mousemove", (e) => {
-      if (!mouseDownPos) return;
-      const cur = getCanvasMouse(e);
-      if (!cur) return;
-      if (
-        Math.hypot(cur.clientX - mouseDownPos.clientX, cur.clientY - mouseDownPos.clientY) > DRAG_THRESHOLD
-      ) {
-        resetMouseState();
+      const pos = getCanvasMouse(e);
+      if (!pos) {
+        this.setHovered(null);
+        this.app.canvas.style.cursor = "";
+        return;
       }
+
+      // Store last position for refreshHover()
+      this._lastMousePos = new THREE.Vector2(pos.x, pos.y);
+
+      hoverMouse.x = pos.x;
+      hoverMouse.y = pos.y;
+
+      if (hoverRAF) return;
+      hoverRAF = true;
+
+      requestAnimationFrame(() => {
+        hoverRAF = false;
+        this.raycaster.setFromCamera(hoverMouse, this.app.camera);
+        const [hit] = this.raycaster.intersectObjects(this.app.scene.children, true);
+        let obj = hit?.object;
+        if (obj) {
+          const group = getSelectableGroup(obj);
+          if (group) obj = group;
+        }
+        const target = obj && obj.userData.clickable !== false ? obj : null;
+        this.setHovered(target);
+        this.app.canvas.style.cursor = target ? "pointer" : "";
+      });
     });
 
     window.addEventListener("mouseup", (e) => {
@@ -222,6 +243,31 @@ export class SelectionService {
     this._hovered = obj;
     this._applyEffects();
     this.app.renderService?.requestRender();
+
+    // Don't fire hover events during camera animation
+    if (!this.app.renderService?._isAnimating) {
+      const assetName = obj?.userData?.assetName || null;
+      if (this.app.events.hoverChanged) {
+        this.app.events.hoverChanged.invoke(assetName);
+      }
+    }
+  }
+
+  refreshHover() {
+    // Get current mouse position from the last known position
+    // We need to track the last mouse position
+    if (!this._lastMousePos) return;
+
+    this.raycaster.setFromCamera(this._lastMousePos, this.app.camera);
+    const [hit] = this.raycaster.intersectObjects(this.app.scene.children, true);
+    let obj = hit?.object;
+    if (obj) {
+      const group = getSelectableGroup(obj);
+      if (group) obj = group;
+    }
+    const target = obj && obj.userData.clickable !== false ? obj : null;
+    this.setHovered(target);
+    this.app.canvas.style.cursor = target ? "pointer" : "";
   }
 
   setSelected(obj) {
@@ -270,12 +316,14 @@ export class SelectionService {
       }
     }
 
-    // Apply hover effects (only if different from selection)
+    // Apply hover effects (only if different from selection AND camera is idle)
     if (curHover && curHover !== curSelect) {
-      if (this.enableHoverOutline) {
+      const cameraIdle = !this.app.renderService?._isAnimating && !this.app.renderService?._cameraMoving;
+
+      if (this.enableHoverOutline && cameraIdle) {
         setLayersRecursive(curHover, OUTLINE.hoverLayer, true);
       }
-      if (this.enableHoverTint) {
+      if (this.enableHoverTint && cameraIdle) {
         const assetName = curHover.userData.assetName;
         const unitOverride = this.app.unitOverrides?.[assetName];
         const color = unitOverride?.tintColor || curHover.userData.hoverTintColor || HOVER_COLOR;

@@ -7,9 +7,6 @@ export class IframeMessagingService {
     this._messageHandler = null;
   }
 
-  /**
-   * Fetch the allowed origins from app-init.json (once).
-   */
   async _loadAllowedOrigins() {
     if (this.allowedOriginsCache) return this.allowedOriginsCache;
     try {
@@ -23,23 +20,16 @@ export class IframeMessagingService {
     }
   }
 
-  /**
-   * Wait for the parent to send { project, colors, units }.
-   * Resolves with { project, overrides } or null if not embedded / timeout.
-   */
   async waitForIframeConfig() {
     const app = this.app;
 
-    // Not embedded - skip
     if (window.top === window.self) {
       console.log("🔗 Not embedded in iframe, skipping iframe config");
       return null;
     }
 
-    // Load allowed origins for all projects
     const allProjectsConfig = await this._loadAllowedOrigins();
 
-    // Notify parent we're ready
     window.parent.postMessage({ type: "archi-ready" }, "*");
     console.log("🔗 Sent archi-ready to parent");
 
@@ -71,14 +61,19 @@ export class IframeMessagingService {
 
         // Build colour overrides
         const overrides = {};
-        for (const [name, status] of Object.entries(units)) {
+        for (const [name, unitData] of Object.entries(units)) {
+          const status = unitData.status || unitData; // Support both old and new format
           const hex = colors[status];
           if (hex) {
-            overrides[name] = { tint: hex, outline: hex };
+            overrides[name] = {
+              tint: hex,
+              outline: hex,
+              clickable: unitData.clickable !== undefined ? unitData.clickable : true,
+            };
           }
         }
 
-        console.log("✅ Iframe config accepted from", event.origin);
+        console.log("✅ Iframe config accepted from", event.origin, overrides);
         resolve({ project, overrides });
       };
 
@@ -90,22 +85,30 @@ export class IframeMessagingService {
    * Send the currently selected asset name back to the parent.
    */
   sendSelectionUpdate(assetName) {
+    this._postMessage("archi-selection", { assetName });
+  }
+
+  /**
+   * Send hover state change to parent.
+   */
+  sendHoverUpdate(assetName) {
+    this._postMessage("archi-hover", { assetName });
+  }
+
+  _postMessage(type, data) {
     if (window.top === window.self) return;
 
-    // Find the allowed origins for the current project (from cache)
     const projectConfig = this.allowedOriginsCache?.[this.app.project];
     const allowed = projectConfig?.allowedParentOrigins;
 
     if (!allowed || allowed === "*") {
-      // If wildcard, try sending to all possible origins the parent might be on
-      // This is less secure but matches the original behavior
-      window.parent.postMessage({ type: "archi-selection", assetName }, "*");
+      window.parent.postMessage({ type, ...data }, "*");
       return;
     }
 
     allowed.forEach((origin) => {
       try {
-        window.parent.postMessage({ type: "archi-selection", assetName }, origin);
+        window.parent.postMessage({ type, ...data }, origin);
       } catch (e) {
         // Silently ignore mismatched origins
       }
@@ -113,11 +116,18 @@ export class IframeMessagingService {
   }
 
   /**
-   * Set up listener for selection changes and forward to parent.
+   * Set up listeners for selection and hover changes.
    */
-  setupSelectionForwarding() {
+  setupEventForwarding() {
     this.app.events.selectionChanged.subscribe((assetName) => {
       this.sendSelectionUpdate(assetName);
+    });
+
+    // Listen for hover changes
+    this.app.events.hoverChanged =
+      this.app.events.hoverChanged || new this.app.events.selectionChanged.constructor();
+    this.app.events.hoverChanged.subscribe((assetName) => {
+      this.sendHoverUpdate(assetName);
     });
   }
 }

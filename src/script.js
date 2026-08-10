@@ -3,7 +3,8 @@
 import Application from "./core/Application.js";
 
 const DEV_CONFIG = {
-  project: "9fortas",
+  project: "9fortas_v2",
+  // project: null,
   forceServer: true,
   serverIp: "localhost",
   serverPort: 3001,

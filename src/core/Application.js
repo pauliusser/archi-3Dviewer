@@ -163,7 +163,7 @@ export class Application {
     this.selectionService.setup();
     this.confinementService.setup();
     await this.guiService.setup();
-    this.iframeService.setupSelectionForwarding();
+    this.iframeService.setupEventForwarding();
 
     return this;
   }
@@ -171,7 +171,6 @@ export class Application {
   async loadProject(projectName) {
     this.project = projectName;
 
-    // Initialize IndexedDB now that we know the project name
     if (this.useServer && !this._cacheInitialized) {
       await initCache(this);
       this._cacheInitialized = true;
@@ -182,6 +181,11 @@ export class Application {
     if (!res.ok) throw new Error(`Failed to load config for "${projectName}"`);
     this.config = await res.json();
     this.events.configLoaded.invoke(this.config);
+
+    // Re-apply camera settings from loaded config
+    if (this.cameraService && this.config.camera) {
+      this.cameraService.applyConfig(this.config.camera);
+    }
 
     if (this.unitOverrides) {
       this._applyOverridesInternal(this.unitOverrides);

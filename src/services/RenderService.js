@@ -3,7 +3,6 @@
 import * as THREE from "three";
 import { SparkRenderer } from "@sparkjsdev/spark";
 
-// Outline constants and helpers - inline them or create a separate utils file
 const OUTLINE = {
   hoverLayer: 3,
   selectLayer: 4,
@@ -13,7 +12,6 @@ const OUTLINE = {
   selectWidthPx: 2,
 };
 
-// Outline rendering materials (reusable)
 const depthOnlyMat = new THREE.MeshBasicMaterial({ colorWrite: false });
 const whiteMaskMat = new THREE.MeshBasicMaterial({
   color: 0xffffff,
@@ -24,8 +22,20 @@ const whiteMaskMat = new THREE.MeshBasicMaterial({
 export class RenderService {
   constructor(app) {
     this.app = app;
-    this._needsRender = false;
-    this._rafId = null;
+
+    // ---- Timing config ----
+    this._idleTimeout = 1000; // Keep rendering this long after last activity (ms)
+    this._moveFps = 30; // Max FPS while camera is moving
+    this._idleFps = 30; // Max FPS during idle extension period
+    this._lastActivityTime = 0; // Timestamp of last requestRender or camera move
+    this._lastFrameTime = 0; // Timestamp of last actual render
+    this._running = false; // Is the loop running?
+
+    // ---- Camera tracking ----
+    this._prevCamPos = new THREE.Vector3();
+    this._prevTarget = new THREE.Vector3();
+
+    // ---- Camera animation ----
     this._isAnimating = false;
     this._animStart = 0;
     this._animDuration = 1000;
@@ -34,14 +44,13 @@ export class RenderService {
     this._endPos = new THREE.Vector3();
     this._endTarget = new THREE.Vector3();
 
-    // Outline render target
+    // ---- Outline ----
     this.maskTarget = new THREE.WebGLRenderTarget(1, 1, {
       format: THREE.RedFormat,
       type: THREE.UnsignedByteType,
       depthBuffer: true,
     });
 
-    // Edge detection quad
     this.quadMat = new THREE.ShaderMaterial({
       uniforms: {
         maskTex: { value: null },
@@ -82,6 +91,10 @@ export class RenderService {
     this.quadScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.quadMat));
   }
 
+  // ===================================================================
+  //  Setup
+  // ===================================================================
+
   setup() {
     const app = this.app;
 
@@ -94,15 +107,173 @@ export class RenderService {
     app.renderer.setSize(app.sizes.width, app.sizes.height);
     app.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 
-    // Spark renderer
     app.spark = new SparkRenderer({ renderer: app.renderer });
     app.scene.add(app.spark);
-    app.camera.add(app.spark);
+    if (app.camera) {
+      app.camera.add(app.spark);
+    }
 
-    // Resize handler
+    this.maskTarget.setSize(app.sizes.width, app.sizes.height);
+    this.quadMat.uniforms.texelSize.value.set(1 / app.sizes.width, 1 / app.sizes.height);
+
     window.addEventListener("resize", () => this._onResize());
-    this._onResize(); // Initial mask target size
   }
+
+  // ===================================================================
+  //  Public API
+  // ===================================================================
+
+  /** Call this whenever something happens that needs rendering. */
+  requestRender() {
+    this._lastActivityTime = performance.now();
+    if (!this._running) {
+      this._running = true;
+      this._loop();
+    }
+  }
+
+  /** Start the render loop. */
+  start() {
+    this.requestRender();
+  }
+
+  // ===================================================================
+  //  Loop (always running, decides internally when to actually render)
+  // ===================================================================
+
+  _loop() {
+    if (!this._running) return;
+
+    const now = performance.now();
+    const timeSinceActivity = now - this._lastActivityTime;
+
+    // Check if camera is currently being moved by user
+    const cameraMoving = this._isCameraMoving();
+    if (cameraMoving) {
+      this._lastActivityTime = now; // Extend activity while camera moves
+    }
+
+    // Should we still be rendering?
+    const active = timeSinceActivity < this._idleTimeout;
+
+    if (active) {
+      // Determine target FPS based on state
+      const targetFps = cameraMoving ? this._moveFps : this._idleFps;
+      const minInterval = 1000 / targetFps;
+
+      // Only render if enough time has passed since last frame
+      if (now - this._lastFrameTime >= minInterval) {
+        this._lastFrameTime = now;
+        this._renderFrame();
+
+        // Check camera state after render (for hover events)
+        if (!cameraMoving && this._wasMoving) {
+          this._onCameraStopped();
+        }
+        this._wasMoving = cameraMoving;
+
+        if (cameraMoving && !this._wasMoving) {
+          this._onCameraStarted();
+        }
+      }
+    }
+
+    // Continue the loop
+    if (active) {
+      requestAnimationFrame(() => this._loop());
+    } else {
+      this._running = false;
+    }
+  }
+
+  // ===================================================================
+  //  Camera Movement Detection
+  // ===================================================================
+
+  _isCameraMoving() {
+    const app = this.app;
+    if (!app.camera || !app.controls) return false;
+
+    const camPos = app.camera.position;
+    const target = app.controls.target;
+
+    const moved = !camPos.equals(this._prevCamPos) || !target.equals(this._prevTarget);
+
+    this._prevCamPos.copy(camPos);
+    this._prevTarget.copy(target);
+
+    return moved;
+  }
+
+  _onCameraStarted() {
+    const app = this.app;
+    if (app.selectionService) {
+      app.selectionService.setHovered(null);
+    }
+    if (app.events.hoverChanged) {
+      app.events.hoverChanged.invoke(null);
+    }
+  }
+
+  _onCameraStopped() {
+    const app = this.app;
+    setTimeout(() => {
+      if (app.selectionService && !this._isCameraMoving()) {
+        app.selectionService.refreshHover();
+      }
+    }, 150);
+  }
+
+  // ===================================================================
+  //  Render Frame
+  // ===================================================================
+
+  _renderFrame() {
+    const app = this.app;
+
+    // Camera animation
+    this._updateCameraAnimation();
+
+    // Progress bar
+    if (app.loadProgress.isLoading && app.progressService) {
+      app.progressService.update();
+    }
+
+    // Update Spark
+    if (app.spark && app.camera && app.scene) {
+      app.spark.update({ scene: app.scene, camera: app.camera });
+    }
+
+    // Main render
+    if (app.renderer && app.scene && app.camera) {
+      app.renderer.render(app.scene, app.camera);
+    }
+
+    // Dev GUI
+    if (app.isDev && app.gui) {
+      app.gui.controllers.forEach((c) => c.updateDisplay());
+    }
+
+    // Outlines
+    const sel = app.selection;
+    if (sel) {
+      // Selection outline always shows
+      if (sel.selected) {
+        const color = sel.selected.userData?.selectOutlineColor || OUTLINE.selectColor;
+        this._renderOutlinePass(OUTLINE.selectLayer, color, OUTLINE.selectWidthPx, sel.selected);
+      }
+
+      // Hover outline only when camera is completely idle
+      if (!this._isAnimating && !this._cameraMoving && sel.hovered && sel.hovered !== sel.selected) {
+        const color = sel.hovered.userData?.hoverOutlineColor || OUTLINE.hoverColor;
+        this._renderOutlinePass(OUTLINE.hoverLayer, color, OUTLINE.hoverWidthPx, sel.hovered);
+      }
+    }
+  }
+
+  // ===================================================================
+  //  Resize
+  // ===================================================================
 
   _onResize() {
     const app = this.app;
@@ -111,70 +282,20 @@ export class RenderService {
     app.renderer.setSize(app.sizes.width, app.sizes.height);
     app.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 
-    // Update mask target size
     this.maskTarget.setSize(app.sizes.width, app.sizes.height);
     this.quadMat.uniforms.texelSize.value.set(1 / app.sizes.width, 1 / app.sizes.height);
 
-    // Notify camera service
     if (app.cameraService) {
       app.cameraService.updateFOV();
     }
 
-    // 🔑 CRITICAL: Request render after resize
     this.requestRender();
   }
 
-  requestRender() {
-    if (!this._needsRender) {
-      this._needsRender = true;
-      this._rafId = requestAnimationFrame(() => this._renderFrame());
-    }
-  }
+  // ===================================================================
+  //  Outline
+  // ===================================================================
 
-  _renderFrame() {
-    this._needsRender = false;
-    const app = this.app;
-
-    // Camera animation
-    const stillAnimating = this._updateCameraAnimation();
-
-    // Progress bar
-    if (app.loadProgress.isLoading && app.progressService) {
-      app.progressService.update();
-    }
-
-    // Main render
-    app.renderer.render(app.scene, app.camera);
-
-    // Dev GUI live update
-    if (app.isDev && app.gui) {
-      app.gui.controllers.forEach((c) => c.updateDisplay());
-    }
-
-    // Outline passes
-    const sel = app.selection;
-    if (sel) {
-      if (sel.hovered && sel.hovered !== sel.selected) {
-        const color = sel.hovered.userData?.hoverOutlineColor || OUTLINE.hoverColor;
-        this._renderOutlinePass(OUTLINE.hoverLayer, color, OUTLINE.hoverWidthPx, sel.hovered);
-      }
-      if (sel.selected) {
-        const color = sel.selected.userData?.selectOutlineColor || OUTLINE.selectColor;
-        this._renderOutlinePass(OUTLINE.selectLayer, color, OUTLINE.selectWidthPx, sel.selected);
-      }
-    }
-
-    // Continue animation if needed
-    if (stillAnimating) {
-      this.requestRender();
-    }
-  }
-
-  start() {
-    this.requestRender();
-  }
-
-  /* --------------- Outline Rendering --------------- */
   _renderOutlinePass(layer, color, widthPx, targetObj) {
     if (!targetObj) return;
     const { scene, camera, renderer } = this.app;
@@ -186,29 +307,28 @@ export class RenderService {
     const prevVis = targetObj.visible;
     const prevAutoClear = renderer.autoClear;
 
-    // Pass 1: depth-only of occluders
     scene.background = null;
     this.app.spark.visible = false;
     camera.layers.enableAll();
     targetObj.visible = false;
-
     scene.overrideMaterial = depthOnlyMat;
+
     renderer.setRenderTarget(this.maskTarget);
     renderer.setClearColor(0x000000, 1);
     renderer.clear(true, true, true);
     renderer.render(scene, camera);
 
-    // Pass 2: white mask of target
     targetObj.visible = true;
     scene.overrideMaterial = null;
 
     const isGroup = targetObj.isGroup || targetObj.userData?.selectableGroup;
     let originalMaterials = null;
+    let origMat = null;
 
     if (isGroup) {
       originalMaterials = this._setGroupMaterials(targetObj, whiteMaskMat);
     } else {
-      const origMat = targetObj.material;
+      origMat = targetObj.material;
       targetObj.material = whiteMaskMat;
     }
 
@@ -216,7 +336,6 @@ export class RenderService {
     renderer.autoClear = false;
     renderer.render(targetObj, camera);
 
-    // Restore
     if (isGroup) {
       this._restoreGroupMaterials(originalMaterials);
     } else {
@@ -230,7 +349,6 @@ export class RenderService {
     this.app.spark.visible = prevSpark;
     camera.layers.mask = prevLayerMask;
 
-    // Edge detection quad
     this.quadMat.uniforms.maskTex.value = this.maskTarget.texture;
     this.quadMat.uniforms.outlineColor.value.copy(color);
     this.quadMat.uniforms.thickness.value = widthPx * Math.min(window.devicePixelRatio, 2);
@@ -257,7 +375,10 @@ export class RenderService {
     });
   }
 
-  /* --------------- Camera Animation --------------- */
+  // ===================================================================
+  //  Camera Animation
+  // ===================================================================
+
   focusOnObject(object) {
     let targetPos;
     if (object.isGroup || object.userData?.selectableGroup) {
@@ -279,7 +400,7 @@ export class RenderService {
   }
 
   _updateCameraAnimation() {
-    if (!this._isAnimating) return false;
+    if (!this._isAnimating) return;
 
     const elapsed = performance.now() - this._animStart;
     const t = Math.min(elapsed / this._animDuration, 1);
@@ -292,9 +413,7 @@ export class RenderService {
 
     if (t >= 1) {
       this._isAnimating = false;
-      return false;
     }
-    return true;
   }
 
   _easeInOutQuad(t) {

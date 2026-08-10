@@ -13,6 +13,10 @@ export class CameraService {
     const cfg = this.app.config?.camera || {};
     this.baseFov = cfg.fov ?? 90;
 
+    console.log("--------------------cfg----------------");
+    console.log(cfg);
+    console.log("--------------------cfg----------------");
+
     const camera = new THREE.PerspectiveCamera(
       this.baseFov,
       this.app.sizes.width / this.app.sizes.height,
@@ -43,6 +47,43 @@ export class CameraService {
 
     // Initial FOV adjustment
     this.updateFOV();
+  }
+
+  // src/services/CameraService.js
+
+  applyConfig(cfg) {
+    if (!cfg) return;
+
+    const camera = this.app.camera;
+    const controls = this.app.controls;
+
+    // FOV
+    this.baseFov = cfg.fov ?? this.baseFov;
+    camera.fov = this.baseFov;
+    camera.near = cfg.near ?? camera.near;
+    camera.far = cfg.far ?? camera.far;
+
+    // Position
+    if (cfg.position) {
+      camera.position.set(cfg.position[0], cfg.position[1], cfg.position[2]);
+    }
+
+    // Target
+    if (cfg.target) {
+      controls.target.set(cfg.target[0], cfg.target[1], cfg.target[2]);
+    }
+
+    // Controls settings
+    controls.minPolarAngle = (cfg.minPolarAngle ?? 0.01) * Math.PI;
+    controls.maxPolarAngle = (cfg.maxPolarAngle ?? 0.99) * Math.PI;
+    controls.rotateSpeed = cfg.rotateSpeed ?? 0.3;
+    controls.enablePan = cfg.enablePan ?? true;
+    controls.update();
+
+    this.updateFOV();
+    this.app.renderService?.requestRender();
+
+    console.log("📷 Camera config applied:", cfg);
   }
 
   updateFOV() {

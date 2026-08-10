@@ -5,6 +5,8 @@ export class GuiService {
     this.app = app;
   }
 
+  // src/services/GuiService.js
+
   async setup() {
     if (!this.app.isDev) return;
 
@@ -16,24 +18,28 @@ export class GuiService {
     app.gui = gui;
     gui.close();
 
-    app.saveTransform = async (objectName, data) => {
-      try {
-        const res = await fetch("http://127.0.0.1:3001/save-config", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ object: objectName, transform: data }),
-        });
-        if (res.ok) console.log(`✅ Saved ${objectName}`);
-        else console.error(`❌ Save failed for ${objectName}`);
-      } catch (err) {
-        console.error("Save error:", err);
-      }
-    };
-
     this.addCameraFolder();
     this.addConfinementFolder();
 
     console.log("🛠 Dev GUI initialized");
+  }
+
+  addCameraFolder() {
+    const app = this.app;
+    const folder = app.gui.addFolder("Camera");
+
+    folder.add(app.camera.position, "x").name("pos X").step(0.01).listen();
+    folder.add(app.camera.position, "y").name("pos Y").step(0.01).listen();
+    folder.add(app.camera.position, "z").name("pos Z").step(0.01).listen();
+
+    const fovCtrl = folder.add(app.cameraService, "baseFov").name("FOV").min(10).max(150).step(1).listen();
+    fovCtrl.onFinishChange(() => app.cameraService.updateFOV());
+
+    folder.add(app.controls.target, "x").name("target X").step(0.01).listen();
+    folder.add(app.controls.target, "y").name("target Y").step(0.01).listen();
+    folder.add(app.controls.target, "z").name("target Z").step(0.01).listen();
+
+    folder.close();
   }
 
   addCameraFolder() {
@@ -70,9 +76,11 @@ export class GuiService {
 
   addConfinementFolder() {
     const app = this.app;
-    if (!app.confinementService) return;
-
     const cs = app.confinementService;
+
+    // Only show folder if confinement mesh exists
+    if (!cs || !cs.mesh) return;
+
     const folder = app.gui.addFolder("Confinement");
 
     folder
