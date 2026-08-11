@@ -13,10 +13,6 @@ export class CameraService {
     const cfg = this.app.config?.camera || {};
     this.baseFov = cfg.fov ?? 90;
 
-    console.log("--------------------cfg----------------");
-    console.log(cfg);
-    console.log("--------------------cfg----------------");
-
     const camera = new THREE.PerspectiveCamera(
       this.baseFov,
       this.app.sizes.width / this.app.sizes.height,

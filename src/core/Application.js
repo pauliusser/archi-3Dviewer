@@ -20,10 +20,12 @@ export class Application {
     forceServer = false,
     serverIp = null,
     serverPort = null,
+    confinement = true,
   } = {}) {
     // ---- Environment config (centralized, no more import.meta.env.DEV scattered) ----
     this.isDev = import.meta.env.DEV;
     this.useServer = forceServer || !this.isDev;
+    this.confinementEnabled = confinement;
 
     // Server configuration
     if (serverIp && serverPort) {
@@ -140,9 +142,20 @@ export class Application {
     this.canvasParent = this.canvas.parentElement;
     this.sizes.width = this.canvasParent.clientWidth;
     this.sizes.height = this.canvasParent.clientHeight;
+    console.log("🟢 DOM setup done", this.sizes);
 
-    // 2. Skip IndexedDB init here - wait until we know the project
-    // (moved to loadProject)
+    // 2. Initialize IndexedDB cache
+    console.log("🟢 Starting IndexedDB init...");
+    try {
+      if (this.useServer) {
+        await initCache(this);
+        console.log("🟢 IndexedDB done");
+      } else {
+        console.log("🟢 IndexedDB skipped (no server)");
+      }
+    } catch (err) {
+      console.warn("🟠 IndexedDB failed:", err.message);
+    }
 
     // 3. Create services
     this.progressService = new ProgressService(this);
@@ -200,6 +213,85 @@ export class Application {
     this.unitOverrides = overrides;
     this._applyOverridesInternal(overrides);
     this.events.overridesChanged.invoke(overrides);
+  }
+
+  enableSplatLOD(settings = {}) {
+    const defaults = {
+      enabled: true,
+      minDistance: 50,
+      maxDistance: 500,
+    };
+
+    const config = { ...defaults, ...settings };
+
+    // Find all splat meshes
+    for (const key of Object.keys(this)) {
+      if (key.startsWith("splatMesh_") && this[key].lod !== undefined) {
+        this[key].lod = config;
+        console.log(`🔍 LOD enabled for ${key}`);
+      }
+    }
+
+    this.renderService?.requestRender();
+  }
+
+  /**
+   * Build LoD for all loaded splats.
+   * Call this after all assets are loaded.
+   */
+  async buildAllSplatLODs(quality = false) {
+    const splatMeshes = [];
+
+    for (const key of Object.keys(this)) {
+      if (key.startsWith("splatMesh_")) {
+        splatMeshes.push({ key, mesh: this[key] });
+      }
+    }
+
+    console.log(`🔍 Building LoD for ${splatMeshes.length} splat meshes...`);
+
+    for (const { key, mesh } of splatMeshes) {
+      if (mesh.splats?.lodSplats) {
+        console.log(`🔍 ${key}: LoD already exists, skipping`);
+        continue;
+      }
+
+      console.log(`🔍 ${key}: Building LoD...`);
+      await mesh.createLodSplats({
+        quality, // false = fast, true = better quality
+        rgbaArray: mesh.splatRgba, // Use existing RGBA
+      });
+      mesh.enableLod = true;
+      console.log(`🔍 ${key}: LoD ready`);
+    }
+
+    this.renderService?.requestRender();
+    console.log("✅ All LoD trees built");
+  }
+
+  /**
+   * Enable/disable LoD for all splats.
+   */
+  setSplatLODEnabled(enabled) {
+    for (const key of Object.keys(this)) {
+      if (key.startsWith("splatMesh_") && this[key].splats?.lodSplats) {
+        this[key].enableLod = enabled;
+        console.log(`🔍 ${key}: enableLod = ${enabled}`);
+      }
+    }
+    this.renderService?.requestRender();
+  }
+
+  /**
+   * Set global LoD splat budget.
+   */
+  setLODSplatCount(count) {
+    if (this.spark) {
+      this.spark.lodSplatCount = count;
+      this.spark.lodSplatScale = 1.0; // Adjust detail level
+      console.log(`🔍 LoD splat count set to ${count}`);
+      this.renderService?.requestRender();
+    }
   }
 
   _applyOverridesInternal(overrides) {

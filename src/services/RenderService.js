@@ -107,7 +107,7 @@ export class RenderService {
     app.renderer.setSize(app.sizes.width, app.sizes.height);
     app.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 
-    app.spark = new SparkRenderer({ renderer: app.renderer });
+    app.spark = new SparkRenderer({ renderer: app.renderer, lodSplatScale: 1.0 });
     app.scene.add(app.spark);
     if (app.camera) {
       app.camera.add(app.spark);

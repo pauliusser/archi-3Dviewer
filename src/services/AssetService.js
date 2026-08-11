@@ -182,11 +182,14 @@ export class AssetService {
         case "splats":
           total += 1 + (asset.harmonics ? 1 : 0);
           break;
+        case "splats_rad": // ← new type
+          total += 1;
+          break;
         case "glb_lod":
           total += 2;
           break;
-        case "glb_camera_confinement": // ← Add this
-          total += 1;
+        case "glb_camera_confinement":
+          if (this.app.confinementEnabled) total += 1;
           break;
       }
     }
@@ -420,6 +423,46 @@ export class AssetService {
       .name("💾 Save Skybox");
   }
 
+  /**
+   * Load a pre-built LoD .rad file using Spark's paged streaming.
+   * No manual fetch – Spark handles everything internally.
+   */
+  async loadSplatRAD(asset) {
+    const app = this.app;
+    const url = app.resolveFileUrl(asset.file);
+
+    // Build transform with safe defaults
+    const rawTransform = asset.transform || {};
+    const position = rawTransform.position
+      ? new THREE.Vector3(...rawTransform.position)
+      : new THREE.Vector3(0, 0, 0);
+    const rotation = rawTransform.rotation
+      ? new THREE.Quaternion(...rawTransform.rotation)
+      : new THREE.Quaternion(0, 0, 0, 1);
+    const scale = rawTransform.scale ? new THREE.Vector3(...rawTransform.scale) : new THREE.Vector3(1, 1, 1);
+
+    const splatMesh = new SplatMesh({ url, paged: true });
+
+    // Apply transform
+    splatMesh.position.copy(position);
+    splatMesh.quaternion.copy(rotation);
+    splatMesh.scale.copy(scale);
+
+    // Store references
+    const baseVarName = asset.baseName || asset.name;
+    const key = "splatMesh_" + baseVarName;
+    app[key] = splatMesh;
+    app.loadedAssets[baseVarName] = splatMesh;
+
+    // Add to scene
+    app.scene.add(splatMesh);
+
+    // Dev GUI
+    this._applySplatGUI(splatMesh, baseVarName);
+
+    return splatMesh;
+  }
+
   /* --------------- Packed Splats Fetcher --------------- */
   async packedSplatsFetcher(url, app, varName, transform) {
     const { spark, scene } = app;
@@ -428,6 +471,7 @@ export class AssetService {
     const packedSplats = new PackedSplats();
 
     app[splatMeshName] = new SplatMesh({ packedSplats });
+    app[splatMeshName].userData.baseName = baseVarName;
     app[splatMeshName].position.copy(transform.position);
     app[splatMeshName].quaternion.copy(transform.rotation);
     app[splatMeshName].scale.copy(transform.scale);
@@ -527,6 +571,7 @@ export class AssetService {
     const packedSplats = new PackedSplats();
 
     app[splatMeshName] = new SplatMesh({ packedSplats });
+    app[splatMeshName].userData.baseName = baseVarName;
     app[splatMeshName].position.copy(transform.position);
     app[splatMeshName].quaternion.copy(transform.rotation);
     app[splatMeshName].scale.copy(transform.scale);

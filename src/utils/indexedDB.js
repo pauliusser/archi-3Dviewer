@@ -4,22 +4,36 @@ let fileVersionsReadyPromise = null;
 
 export const ensureDBReady = async () => {
   if (!dbReadyPromise || !fileVersionsReadyPromise) {
-    throw new Error("initCache() was never called");
+    // Cache was disabled or failed - throw a specific error
+    throw new Error("Cache not available");
   }
   await Promise.all([dbReadyPromise, fileVersionsReadyPromise]);
 };
 
 export const initCache = async (app) => {
-  // Only initialize if using server
   if (!app.useServer) {
     console.log("📦 IndexedDB cache skipped (local dev mode)");
     return;
   }
 
-  dbReadyPromise = initIndexedDB(app.project);
-  fileVersionsReadyPromise = initFileVersions(app, dbReadyPromise);
-  await Promise.all([dbReadyPromise, fileVersionsReadyPromise]);
-  console.log("📦 IndexedDB cache initialized");
+  try {
+    // Add a timeout so mobile doesn't hang
+    const timeout = new Promise((_, reject) =>
+      setTimeout(() => reject(new Error("IndexedDB init timeout")), 5000),
+    );
+
+    dbReadyPromise = initIndexedDB(app.project);
+    fileVersionsReadyPromise = initFileVersions(app, dbReadyPromise);
+
+    await Promise.race([Promise.all([dbReadyPromise, fileVersionsReadyPromise]), timeout]);
+
+    console.log("📦 IndexedDB cache initialized");
+  } catch (err) {
+    console.warn("📦 IndexedDB init failed, continuing without cache:", err.message);
+    // Don't throw - continue without cache
+    dbReadyPromise = null;
+    fileVersionsReadyPromise = null;
+  }
 };
 
 // IndexedDB init

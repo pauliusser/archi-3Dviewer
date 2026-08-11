@@ -5,8 +5,6 @@ export class GuiService {
     this.app = app;
   }
 
-  // src/services/GuiService.js
-
   async setup() {
     if (!this.app.isDev) return;
 
@@ -20,6 +18,7 @@ export class GuiService {
 
     this.addCameraFolder();
     this.addConfinementFolder();
+    this.addSplatsFolder();
 
     console.log("🛠 Dev GUI initialized");
   }
@@ -42,43 +41,10 @@ export class GuiService {
     folder.close();
   }
 
-  addCameraFolder() {
-    const app = this.app;
-    const folder = app.gui.addFolder("Camera");
-
-    folder.add(app.camera.position, "x").name("pos X").step(0.01).listen();
-    folder.add(app.camera.position, "y").name("pos Y").step(0.01).listen();
-    folder.add(app.camera.position, "z").name("pos Z").step(0.01).listen();
-
-    const fovCtrl = folder.add(app.cameraService, "baseFov").name("FOV").min(10).max(150).step(1).listen();
-    fovCtrl.onFinishChange(() => app.cameraService.updateFOV());
-
-    folder.add(app.controls.target, "x").name("target X").step(0.01).listen();
-    folder.add(app.controls.target, "y").name("target Y").step(0.01).listen();
-    folder.add(app.controls.target, "z").name("target Z").step(0.01).listen();
-
-    folder
-      .add(
-        {
-          save: () =>
-            app.saveTransform("camera", {
-              position: app.camera.position.toArray(),
-              fov: app.cameraService.baseFov,
-              target: app.controls.target.toArray(),
-            }),
-        },
-        "save",
-      )
-      .name("💾 Save Camera");
-
-    folder.close();
-  }
-
   addConfinementFolder() {
     const app = this.app;
     const cs = app.confinementService;
 
-    // Only show folder if confinement mesh exists
     if (!cs || !cs.mesh) return;
 
     const folder = app.gui.addFolder("Confinement");
@@ -99,6 +65,47 @@ export class GuiService {
 
     folder.add(cs.debugInfo, "cameraInside").name("Inside").listen();
     folder.add(cs.debugInfo, "cameraDistance").name("Distance").listen();
+
+    folder.close();
+  }
+
+  addSplatsFolder() {
+    const app = this.app;
+    const folder = app.gui.addFolder("Splats");
+
+    const lodParams = {
+      enabled: false,
+      count: app.spark?.lodSplatCount || 1000000,
+      rebuild: false,
+    };
+
+    folder
+      .add(lodParams, "enabled")
+      .name("Enable LoD")
+      .onChange((val) => {
+        app.setSplatLODEnabled(val);
+      });
+
+    folder
+      .add(lodParams, "count")
+      .name("LoD Splat Count")
+      .min(10000)
+      .max(5000000)
+      .step(10000)
+      .onChange((val) => {
+        app.setLODSplatCount(val);
+      });
+
+    folder
+      .add(lodParams, "rebuild")
+      .name("Rebuild LoD (Quality)")
+      .onChange(() => {
+        if (lodParams.rebuild) {
+          app.buildAllSplatLODs(true); // true = quality mode
+          lodParams.enabled = true;
+          lodParams.rebuild = false;
+        }
+      });
 
     folder.close();
   }

@@ -30,15 +30,20 @@ export class ProjectLoader {
         case "splats":
           splatAssets.push(asset);
           break;
+        case "splats_rad": // ← new type
+          splatAssets.push(asset);
+          break;
         case "glb_lod":
           glbLodAssets.push(asset);
           break;
         case "glb_camera_confinement":
-          // console.log("🔒 Found confinement asset:", asset.name);
-          confinementAsset = asset;
+          if (this.app.confinementEnabled) {
+            console.log("🔒 Found confinement asset:", asset.name);
+            confinementAsset = asset;
+          } else {
+            console.log("🔒 Confinement disabled, skipping:", asset.name);
+          }
           break;
-        default:
-          console.warn("⚠ Unknown asset type:", asset.type);
       }
     }
 
@@ -48,7 +53,9 @@ export class ProjectLoader {
     if (skyboxes.length > 0) {
       streams.push(
         Promise.all(
-          skyboxes.map((asset) => this.app.assetService.loadSkybox(asset).then(() => this._markProgress())),
+          skyboxes.map((asset) =>
+            this.app.assetService.loadSkybox(asset).then(() => this._markProgress("skybox")),
+          ),
         ),
       );
     }
@@ -59,12 +66,12 @@ export class ProjectLoader {
         this.app.assetService
           .loadCameraConfinement(confinementAsset)
           .then(() => {
-            console.log("🔒 Confinement asset loaded");
-            this._markProgress();
+            console.log("🔒 Confinement asset loaded and BVH ready");
+            this._markProgress("confinement");
           })
           .catch((err) => {
             console.warn("🔒 Confinement mesh not available:", err.message);
-            this._markProgress(); // Still mark progress even if it fails
+            this._markProgress("confinement-failed"); // still mark progress
           }),
       );
     }
@@ -89,8 +96,8 @@ export class ProjectLoader {
   async _loadGlbLodAssets(assets) {
     const lowPolyPromises = assets.map((asset) =>
       this.app.assetService.loadLowPoly(asset).then(() => {
-        this._markProgress();
-        return this.app.assetService.loadHighPoly(asset).then(() => this._markProgress());
+        this._markProgress("low-" + asset.name);
+        return this.app.assetService.loadHighPoly(asset).then(() => this._markProgress("high-" + asset.name));
       }),
     );
 
@@ -99,23 +106,25 @@ export class ProjectLoader {
 
   async _loadSplatAssets(assets) {
     const splatPromises = assets.map(async (asset) => {
-      await this.app.assetService.loadSplat(asset);
-      this._markProgress();
-      this.app.renderService.requestRender(); // ← Force render after splat
-
-      if (asset.harmonics) {
-        await this.app.assetService.loadHarmonics(asset);
-        this._markProgress();
-        this.app.renderService.requestRender(); // ← Force render after harmonics
+      if (asset.type === "splats_rad") {
+        await this.app.assetService.loadSplatRAD(asset);
+        this._markProgress("rad-" + asset.name);
+      } else {
+        await this.app.assetService.loadSplat(asset);
+        this._markProgress("splat-" + asset.name);
+        if (asset.harmonics) {
+          await this.app.assetService.loadHarmonics(asset);
+          this._markProgress("harm-" + asset.baseName);
+        }
       }
     });
 
     await Promise.all(splatPromises);
   }
 
-  _markProgress() {
+  _markProgress(source = "?") {
     this.app.loadProgress.itemsLoaded++;
-    // console.log(`📈 Progress: ${this.app.loadProgress.itemsLoaded}/${this.app.loadProgress.itemsTotal}`);
+    console.log(`📈 ${this.app.loadProgress.itemsLoaded}/${this.app.loadProgress.itemsTotal} from ${source}`);
     if (this.app.progressService) {
       this.app.progressService.update();
     }
