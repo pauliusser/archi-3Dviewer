@@ -441,7 +441,68 @@ export class AssetService {
       : new THREE.Quaternion(0, 0, 0, 1);
     const scale = rawTransform.scale ? new THREE.Vector3(...rawTransform.scale) : new THREE.Vector3(1, 1, 1);
 
-    const splatMesh = new SplatMesh({ url, paged: true });
+    const baseVarName = asset.baseName || asset.name;
+
+    // Create the splat mesh
+    const splatMesh = new SplatMesh({
+      url,
+      paged: true,
+    });
+
+    // Wait for initialization
+    await splatMesh.initialized;
+    // console.log(`[${baseVarName}] SplatMesh initialized`);
+
+    // Setup chunk monitoring
+    let chunkCount = 0;
+    let renderRequested = false;
+    const requestRender = () => {
+      if (!renderRequested && app.renderService) {
+        renderRequested = true;
+        app.renderService.requestRender();
+        setTimeout(() => {
+          renderRequested = false;
+        }, 50);
+      }
+    };
+
+    // Intercept PagedSplats
+    if (splatMesh.paged) {
+      const paged = splatMesh.paged;
+
+      // Method 1: Intercept fetchDecodeChunk
+      const originalFetchDecodeChunk = paged.fetchDecodeChunk.bind(paged);
+      paged.fetchDecodeChunk = async function (chunk) {
+        // console.log(`[${baseVarName}] 📥 Fetching chunk ${chunk}`);
+
+        try {
+          const result = await originalFetchDecodeChunk(chunk);
+          chunkCount++;
+          // console.log(`[${baseVarName}] ✅ Chunk ${chunk} loaded (${chunkCount} total)`);
+          // console.log("radc arrived - status 200");
+          requestRender();
+          return result;
+        } catch (error) {
+          console.error(`[${baseVarName}] ❌ Failed to load chunk ${chunk}:`, error);
+          throw error;
+        }
+      };
+
+      // Method 2: Also monitor pager uploads for redundancy
+      if (paged.pager) {
+        const pager = paged.pager;
+        const originalProcessFetched = pager.processFetched.bind(pager);
+        pager.processFetched = function () {
+          const result = originalProcessFetched();
+
+          // if (this.readyUploads && this.readyUploads.length > 0) {
+          //   console.log(`[${baseVarName}] 📦 ${this.readyUploads.length} chunks ready for upload`);
+          // }
+
+          return result;
+        };
+      }
+    }
 
     // Apply transform
     splatMesh.position.copy(position);
@@ -449,7 +510,6 @@ export class AssetService {
     splatMesh.scale.copy(scale);
 
     // Store references
-    const baseVarName = asset.baseName || asset.name;
     const key = "splatMesh_" + baseVarName;
     app[key] = splatMesh;
     app.loadedAssets[baseVarName] = splatMesh;
@@ -789,7 +849,10 @@ export class AssetService {
 
           // Get configs
           const assetConfig = assetName ? app.config?.assets?.find((a) => a.name === assetName) : null;
-          const iframeOverride = assetName ? app.unitOverrides?.[assetName] : null;
+          const rawOverride = assetName ? app.unitOverrides?.[assetName] : null;
+          const iframeOverride = rawOverride?.stylingActive
+            ? { ...rawOverride.stylingActive, clickable: rawOverride.clickable }
+            : rawOverride;
 
           // Determine clickable (priority: iframe > scene-init.json > default true)
           const clickable =
@@ -800,16 +863,12 @@ export class AssetService {
           // Apply per-child settings
           model.traverse((child) => {
             if (child.isMesh) {
-              // Clone materials to avoid shared state
               child.material = Array.isArray(child.material)
                 ? child.material.map((m) => m.clone())
                 : child.material.clone();
-
-              // Set hoverable flag
               child.userData.hoverable = clickable;
             }
 
-            // Set layer 2 for raycasting
             if (clickable) {
               child.layers.enable(2);
             } else {
@@ -820,15 +879,45 @@ export class AssetService {
           scene.add(model);
           model.userData.selectableGroup = true;
 
-          // Apply colors and metadata
+          // Apply metadata and styling
           if (assetName) {
             model.userData.assetName = assetName;
-            model.userData.clickable = clickable;
 
-            // Priority: iframe override > scene-init.json > defaults
-            this._applyModelColors(model, iframeOverride, assetConfig);
+            const style = app.stylingConfigs?.[assetName];
+
+            if (style) {
+              if (style.color) {
+                model.userData.stylingColor = new THREE.Color(style.color);
+              }
+              if (style.tintPercentage !== undefined) {
+                model.userData.tintPercentage = style.tintPercentage;
+              }
+              if (style.outlineThickness !== undefined) {
+                model.userData.outlineThickness = style.outlineThickness;
+              }
+              if (style.clickable !== undefined) {
+                model.userData.clickable = style.clickable;
+              }
+            }
+
+            // Fallback clickable from asset config
+            if (model.userData.clickable === undefined) {
+              model.userData.clickable = assetConfig?.clickable !== false;
+            }
+
+            // Apply clickable to children
+            model.traverse((child) => {
+              if (child.isMesh) {
+                child.userData.hoverable = model.userData.clickable;
+                if (model.userData.clickable) {
+                  child.layers.enable(2);
+                } else {
+                  child.layers.disable(2);
+                }
+              }
+            });
+
             this._applyModelGUI(model, assetName);
-
             app.loadedAssets[assetName] = model;
           }
 
@@ -843,29 +932,16 @@ export class AssetService {
   /**
    * Apply tint/outline colors with priority: iframe > scene-init.json > defaults
    */
-  _applyModelColors(model, iframeOverride, assetConfig) {
-    // Iframe overrides (highest priority)
-    if (iframeOverride) {
-      const tint = new THREE.Color(iframeOverride.tint);
-      const outline = new THREE.Color(iframeOverride.outline || iframeOverride.tint);
-
-      model.userData.selectTintColor = tint;
-      model.userData.selectOutlineColor = outline;
-      model.userData.hoverTintColor = tint;
-      model.userData.hoverOutlineColor = outline;
+  _applyModelStyling(model, assetConfig, iframeOverride) {
+    const stylingConfig = iframeOverride || assetConfig?.stylingActive;
+    if (stylingConfig?.color) {
+      model.userData.stylingColor = new THREE.Color(stylingConfig.color);
     }
-
-    // scene-init.json colors (fill missing)
-    if (assetConfig?.color) {
-      const c = assetConfig.color;
-      if (c.hoverTint && !model.userData.hoverTintColor)
-        model.userData.hoverTintColor = new THREE.Color(c.hoverTint);
-      if (c.hoverOutline && !model.userData.hoverOutlineColor)
-        model.userData.hoverOutlineColor = new THREE.Color(c.hoverOutline);
-      if (c.selectTint && !model.userData.selectTintColor)
-        model.userData.selectTintColor = new THREE.Color(c.selectTint);
-      if (c.selectOutline && !model.userData.selectOutlineColor)
-        model.userData.selectOutlineColor = new THREE.Color(c.selectOutline);
+    if (stylingConfig?.tintPercentage !== undefined) {
+      model.userData.tintPercentage = stylingConfig.tintPercentage;
+    }
+    if (stylingConfig?.outlineThickness !== undefined) {
+      model.userData.outlineThickness = stylingConfig.outlineThickness;
     }
   }
 
@@ -977,13 +1053,13 @@ export class AssetService {
     if (app.useServer) {
       const inDB = await isInDB(storeName, fileName, app);
       if (inDB) {
-        console.log("🔒 Loading confinement from cache");
+        // console.log("🔒 Loading confinement from cache");
         arrayBuffer = await getFromDB(storeName, fileName);
       }
     }
 
     if (!arrayBuffer) {
-      console.log("🔒 Fetching confinement from server");
+      // console.log("🔒 Fetching confinement from server");
       const response = await fetch(url);
       if (!response.ok) throw new Error(`Failed to fetch confinement mesh: ${response.status}`);
       arrayBuffer = await response.arrayBuffer();
@@ -1047,7 +1123,7 @@ export class AssetService {
           app.confinementService.bvh = new MeshBVH(geom);
           confinementMesh.geometry.boundsTree = app.confinementService.bvh;
 
-          console.log("🔒 Confinement mesh loaded with transform:", transform);
+          // console.log("🔒 Confinement mesh loaded with transform:", transform);
           resolve(confinementMesh);
         },
         (error) => {

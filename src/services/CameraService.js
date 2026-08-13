@@ -79,7 +79,7 @@ export class CameraService {
     this.updateFOV();
     this.app.renderService?.requestRender();
 
-    console.log("📷 Camera config applied:", cfg);
+    // console.log("📷 Camera config applied:", cfg);
   }
 
   updateFOV() {

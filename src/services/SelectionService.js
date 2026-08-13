@@ -104,11 +104,19 @@ export class SelectionService {
     raycaster.layers.set(2);
     this.raycaster = raycaster;
 
-    let mouseDownPos = null,
-      mouseDownTime = null,
-      mouseDownButton = null;
-    const DRAG_THRESHOLD = 5,
-      CLICK_TIME_THRESHOLD = 300;
+    let mouseDownPos = null;
+    let mouseDownTime = null;
+    let mouseDownButton = null;
+    const DRAG_THRESHOLD = 5;
+    const CLICK_TIME_THRESHOLD = 300;
+
+    // Camera interaction suppression
+    let cameraInteracting = false;
+    this._cameraInteracting = false;
+    this._lastMousePos = new THREE.Vector2();
+
+    // Mouse presence flag (reliable)
+    let isMouseOverWindow = true;
 
     const getCanvasMouse = (event) => {
       const canvas = this.app.canvas;
@@ -130,24 +138,67 @@ export class SelectionService {
       mouseDownButton = null;
     };
 
+    // Camera start/end – suppress hover while moving
+    if (this.app.controls) {
+      this.app.controls.addEventListener("start", () => {
+        cameraInteracting = true;
+        this._cameraInteracting = true;
+        this.setHovered(null);
+        this.app.canvas.style.cursor = "";
+      });
+
+      this.app.controls.addEventListener("end", () => {
+        cameraInteracting = false;
+        this._cameraInteracting = false;
+        this.refreshHover();
+      });
+    }
+
+    // ---- Mousedown ----
     window.addEventListener("mousedown", (e) => {
       if (e.button !== 0) return;
-      mouseDownPos = getCanvasMouse(e);
+      const pos = getCanvasMouse(e);
+      if (!pos) return;
+      mouseDownPos = pos;
       mouseDownTime = performance.now();
       mouseDownButton = e.button;
     });
 
+    // ---- Single mousemove for drag detection + hover ----
+    const hoverMouse = new THREE.Vector2();
+    let hoverRAF = false;
+
     window.addEventListener("mousemove", (e) => {
       const pos = getCanvasMouse(e);
+
       if (!pos) {
         this.setHovered(null);
         this.app.canvas.style.cursor = "";
         return;
       }
 
-      // Store last position for refreshHover()
-      this._lastMousePos = new THREE.Vector2(pos.x, pos.y);
+      // Update presence flag
+      isMouseOverWindow = true;
 
+      // Store normalized position for refreshHover
+      this._lastMousePos.set(pos.x, pos.y);
+
+      // If camera is moving, suppress hover
+      if (cameraInteracting) {
+        this.setHovered(null);
+        this.app.canvas.style.cursor = "";
+        return;
+      }
+
+      // Drag detection
+      if (mouseDownPos) {
+        const dist = Math.hypot(pos.clientX - mouseDownPos.clientX, pos.clientY - mouseDownPos.clientY);
+        if (dist > DRAG_THRESHOLD) {
+          resetMouseState();
+        }
+      }
+
+      // Hover
       hoverMouse.x = pos.x;
       hoverMouse.y = pos.y;
 
@@ -169,6 +220,7 @@ export class SelectionService {
       });
     });
 
+    // ---- Mouseup ----
     window.addEventListener("mouseup", (e) => {
       if (e.button !== 0 || mouseDownButton !== 0) return;
       const up = getCanvasMouse(e);
@@ -185,36 +237,53 @@ export class SelectionService {
       resetMouseState();
     });
 
-    window.addEventListener("mouseleave", resetMouseState);
+    // ---- Mouse leaves the iframe document ----
+    document.addEventListener("mouseleave", () => {
+      isMouseOverWindow = false;
+      this.setHovered(null);
+      this.app.canvas.style.cursor = "";
+    });
 
-    // Hover handling
-    const hoverMouse = new THREE.Vector2();
-    let hoverRAF = false;
-    window.addEventListener("mousemove", (e) => {
-      const pos = getCanvasMouse(e);
-      if (!pos) {
+    // ---- Window loses focus ----
+    window.addEventListener("blur", () => {
+      isMouseOverWindow = false;
+      this.setHovered(null);
+      this.app.canvas.style.cursor = "";
+    });
+
+    // ---- Window regains focus ----
+    window.addEventListener("focus", () => {
+      // We cannot assume mouse is over the window yet; let the next mousemove set true.
+      isMouseOverWindow = false;
+      this.setHovered(null);
+      this.app.canvas.style.cursor = "";
+    });
+
+    // ---- Periodic safety check (every 200ms) ----
+    setInterval(() => {
+      if (!isMouseOverWindow) {
+        // Mouse is not over the iframe document – clear any stale hover
         this.setHovered(null);
         this.app.canvas.style.cursor = "";
-        return;
       }
-      hoverMouse.x = pos.x;
-      hoverMouse.y = pos.y;
-      if (hoverRAF) return;
-      hoverRAF = true;
-      requestAnimationFrame(() => {
-        hoverRAF = false;
-        this.raycaster.setFromCamera(hoverMouse, this.app.camera);
-        const [hit] = this.raycaster.intersectObjects(this.app.scene.children, true);
-        let obj = hit?.object;
-        if (obj) {
-          const group = getSelectableGroup(obj);
-          if (group) obj = group;
-        }
-        const target = obj && obj.userData.clickable !== false ? obj : null;
-        this.setHovered(target);
-        this.app.canvas.style.cursor = target ? "pointer" : "";
-      });
-    });
+    }, 200);
+  }
+
+  refreshHover() {
+    if (!this._lastMousePos || this._cameraInteracting) return;
+
+    this.raycaster.setFromCamera(this._lastMousePos, this.app.camera);
+    const [hit] = this.raycaster.intersectObjects(this.app.scene.children, true);
+
+    let obj = hit?.object;
+    if (obj) {
+      const group = getSelectableGroup(obj);
+      if (group) obj = group;
+    }
+
+    const target = obj && obj.userData.clickable !== false ? obj : null;
+    this.setHovered(target);
+    this.app.canvas.style.cursor = target ? "pointer" : "";
   }
 
   _clickAt(ndcX, ndcY) {
@@ -289,49 +358,29 @@ export class SelectionService {
   }
 
   _applyEffects() {
-    // Clear previous hover
+    const app = this.app;
+    const styling = app.stylingService;
+
+    // Clear previous
     if (this._prevHovered && this._prevHovered !== this._prevSelected) {
-      setLayersRecursive(this._prevHovered, OUTLINE.hoverLayer, false);
-      forEachMaterialInGroup(this._prevHovered, clearMaterialTint);
+      styling.clearStyling(this._prevHovered);
     }
-    // Clear previous selection
     if (this._prevSelected) {
-      setLayersRecursive(this._prevSelected, OUTLINE.selectLayer, false);
-      forEachMaterialInGroup(this._prevSelected, clearMaterialTint);
+      styling.clearStyling(this._prevSelected);
     }
 
-    const curHover = this._hovered;
-    const curSelect = this._selected;
-
-    // Apply selection effects
-    if (curSelect) {
-      if (this.enableSelectOutline) {
-        setLayersRecursive(curSelect, OUTLINE.selectLayer, true);
-      }
-      if (this.enableSelectTint) {
-        const assetName = curSelect.userData.assetName;
-        const unitOverride = this.app.unitOverrides?.[assetName];
-        const color = unitOverride?.tintColor || curSelect.userData.selectTintColor || SELECT_COLOR;
-        forEachMaterialInGroup(curSelect, (m) => setMaterialTint(m, color, SELECT_STRENGTH));
-      }
+    // Apply selection
+    if (this._selected) {
+      styling.applyStyling(this._selected, "selected");
     }
 
-    // Apply hover effects (only if different from selection AND camera is idle)
-    if (curHover && curHover !== curSelect) {
-      const cameraIdle = !this.app.renderService?._isAnimating && !this.app.renderService?._cameraMoving;
-
-      if (this.enableHoverOutline && cameraIdle) {
-        setLayersRecursive(curHover, OUTLINE.hoverLayer, true);
-      }
-      if (this.enableHoverTint && cameraIdle) {
-        const assetName = curHover.userData.assetName;
-        const unitOverride = this.app.unitOverrides?.[assetName];
-        const color = unitOverride?.tintColor || curHover.userData.hoverTintColor || HOVER_COLOR;
-        forEachMaterialInGroup(curHover, (m) => setMaterialTint(m, color, HOVER_STRENGTH));
-      }
+    // Apply hover
+    if (this._hovered && this._hovered !== this._selected) {
+      styling.applyStyling(this._hovered, "hover");
     }
 
-    this._prevHovered = curHover;
-    this._prevSelected = curSelect;
+    this._prevHovered = this._hovered;
+    this._prevSelected = this._selected;
+    app.renderService.requestRender();
   }
 }

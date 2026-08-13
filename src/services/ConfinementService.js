@@ -16,14 +16,14 @@ export class ConfinementService {
 
   setup() {
     if (!this.app.confinementEnabled) {
-      console.log("🔒 Confinement disabled by config");
+      // console.log("🔒 Confinement disabled by config");
       return;
     }
     // Only set up listener - mesh loading is handled by AssetService if asset exists
     if (this.app.controls) {
       this.app.controls.addEventListener("change", () => this.check());
     }
-    console.log("🔒 ConfinementService ready (mesh optional)");
+    // console.log("🔒 ConfinementService ready (mesh optional)");
   }
 
   check() {

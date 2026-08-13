@@ -12,6 +12,7 @@ import { GuiService } from "../services/GuiService.js";
 import { IframeMessagingService } from "../services/IframeMessagingService.js";
 import { Event } from "../utils/Event.js";
 import { initCache } from "../utils/indexedDB.js";
+import { StylingService } from "../services/StylingService.js";
 
 export class Application {
   constructor({
@@ -44,6 +45,7 @@ export class Application {
     // ---- Scene config (loaded later) ----
     this.config = null;
     this.unitOverrides = null;
+    this.stylingConfigs = {};
 
     // ---- DOM / canvas ----
     this.canvas = canvas;
@@ -104,6 +106,7 @@ export class Application {
     this.progressService = null;
     this.guiService = null;
     this.iframeService = null;
+    this.stylingService = null;
 
     // ---- Events ----
     this.events = {
@@ -142,16 +145,16 @@ export class Application {
     this.canvasParent = this.canvas.parentElement;
     this.sizes.width = this.canvasParent.clientWidth;
     this.sizes.height = this.canvasParent.clientHeight;
-    console.log("🟢 DOM setup done", this.sizes);
+    // console.log("🟢 DOM setup done", this.sizes);
 
     // 2. Initialize IndexedDB cache
-    console.log("🟢 Starting IndexedDB init...");
+    // console.log("🟢 Starting IndexedDB init...");
     try {
       if (this.useServer) {
         await initCache(this);
-        console.log("🟢 IndexedDB done");
+        // console.log("🟢 IndexedDB done");
       } else {
-        console.log("🟢 IndexedDB skipped (no server)");
+        // console.log("🟢 IndexedDB skipped (no server)");
       }
     } catch (err) {
       console.warn("🟠 IndexedDB failed:", err.message);
@@ -167,6 +170,7 @@ export class Application {
     this.projectLoader = new ProjectLoader(this);
     this.guiService = new GuiService(this);
     this.iframeService = new IframeMessagingService(this);
+    this.stylingService = new StylingService(this);
 
     // 4. Setup in dependency order
     this.progressService.setup();
@@ -195,6 +199,13 @@ export class Application {
     this.config = await res.json();
     this.events.configLoaded.invoke(this.config);
 
+    // Build the central styling config from scene-init.json
+    this._buildStylingConfigs(this.config);
+
+    if (this.unitOverrides) {
+      this._applyOverridesInternal(this.unitOverrides);
+    }
+
     // Re-apply camera settings from loaded config
     if (this.cameraService && this.config.camera) {
       this.cameraService.applyConfig(this.config.camera);
@@ -215,6 +226,62 @@ export class Application {
     this.events.overridesChanged.invoke(overrides);
   }
 
+  _buildStylingConfigs(config) {
+    this.stylingConfigs = {};
+
+    for (const asset of config.assets || []) {
+      const name = asset.name;
+      if (!name) continue;
+
+      this.stylingConfigs[name] = {};
+
+      if (asset.stylingActive) {
+        Object.assign(this.stylingConfigs[name], asset.stylingActive);
+      }
+
+      if (asset.clickable !== undefined) {
+        this.stylingConfigs[name].clickable = asset.clickable;
+      }
+    }
+  }
+
+  _applyOverridesInternal(overrides) {
+    console.log("🔵 _applyOverridesInternal - merging overrides into stylingConfigs");
+
+    for (const [assetName, config] of Object.entries(overrides)) {
+      const base = this.stylingConfigs[assetName] || {};
+
+      if (config.stylingActive) {
+        this.stylingConfigs[assetName] = {
+          ...base,
+          ...config.stylingActive,
+        };
+      } else {
+        this.stylingConfigs[assetName] = { ...base };
+      }
+
+      // Always keep tintPercentage / outlineThickness from scene config
+      // if not explicitly given in the override
+      if (base.tintPercentage !== undefined && this.stylingConfigs[assetName].tintPercentage === undefined) {
+        this.stylingConfigs[assetName].tintPercentage = base.tintPercentage;
+      }
+      if (
+        base.outlineThickness !== undefined &&
+        this.stylingConfigs[assetName].outlineThickness === undefined
+      ) {
+        this.stylingConfigs[assetName].outlineThickness = base.outlineThickness;
+      }
+
+      if (config.clickable !== undefined) {
+        this.stylingConfigs[assetName].clickable = config.clickable;
+      }
+    }
+
+    if (this.selectionService) {
+      this.selectionService.refresh();
+    }
+  }
+
   enableSplatLOD(settings = {}) {
     const defaults = {
       enabled: true,
@@ -228,7 +295,7 @@ export class Application {
     for (const key of Object.keys(this)) {
       if (key.startsWith("splatMesh_") && this[key].lod !== undefined) {
         this[key].lod = config;
-        console.log(`🔍 LOD enabled for ${key}`);
+        // console.log(`🔍 LOD enabled for ${key}`);
       }
     }
 
@@ -248,25 +315,25 @@ export class Application {
       }
     }
 
-    console.log(`🔍 Building LoD for ${splatMeshes.length} splat meshes...`);
+    // console.log(`🔍 Building LoD for ${splatMeshes.length} splat meshes...`);
 
     for (const { key, mesh } of splatMeshes) {
       if (mesh.splats?.lodSplats) {
-        console.log(`🔍 ${key}: LoD already exists, skipping`);
+        // console.log(`🔍 ${key}: LoD already exists, skipping`);
         continue;
       }
 
-      console.log(`🔍 ${key}: Building LoD...`);
+      // console.log(`🔍 ${key}: Building LoD...`);
       await mesh.createLodSplats({
         quality, // false = fast, true = better quality
         rgbaArray: mesh.splatRgba, // Use existing RGBA
       });
       mesh.enableLod = true;
-      console.log(`🔍 ${key}: LoD ready`);
+      // console.log(`🔍 ${key}: LoD ready`);
     }
 
     this.renderService?.requestRender();
-    console.log("✅ All LoD trees built");
+    // console.log("✅ All LoD trees built");
   }
 
   /**
@@ -276,7 +343,7 @@ export class Application {
     for (const key of Object.keys(this)) {
       if (key.startsWith("splatMesh_") && this[key].splats?.lodSplats) {
         this[key].enableLod = enabled;
-        console.log(`🔍 ${key}: enableLod = ${enabled}`);
+        // console.log(`🔍 ${key}: enableLod = ${enabled}`);
       }
     }
     this.renderService?.requestRender();
@@ -289,14 +356,8 @@ export class Application {
     if (this.spark) {
       this.spark.lodSplatCount = count;
       this.spark.lodSplatScale = 1.0; // Adjust detail level
-      console.log(`🔍 LoD splat count set to ${count}`);
+      // console.log(`🔍 LoD splat count set to ${count}`);
       this.renderService?.requestRender();
-    }
-  }
-
-  _applyOverridesInternal(overrides) {
-    if (this.selectionService) {
-      this.selectionService.refresh();
     }
   }
 

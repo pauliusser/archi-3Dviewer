@@ -5,27 +5,22 @@ import Application from "./core/Application.js";
 const DEV_CONFIG = {
   project: "9fortas_v2",
   // project: null,
-  forceServer: true,
+  // forceServer: true,
   // serverIp: "localhost",
-  serverIp: "192.168.8.136",
-  serverPort: 3001,
-  confinement: false,
+  // serverIp: "192.168.8.198",
+  // serverPort: 3001,
+  confinement: true,
 };
 
 (async () => {
-  console.log("🚀 Script starting");
-
   const viewer = new Application(import.meta.env.DEV ? DEV_CONFIG : {});
-  console.log("🚀 App created");
-
   await viewer.init();
-  console.log("🚀 Init complete");
-
   const iframeData = await viewer.iframeService.waitForIframeConfig();
-  console.log("🚀 Iframe check done:", iframeData);
+  // console.log("🚀 Iframe data received:", JSON.stringify(iframeData, null, 2));
 
   if (iframeData) {
     viewer.project = iframeData.project;
+    // console.log("🚀 Applying overrides:", JSON.stringify(iframeData.overrides, null, 2));
     viewer.applyOverrides(iframeData.overrides);
   }
 
@@ -34,13 +29,9 @@ const DEV_CONFIG = {
     return;
   }
 
-  console.log("🚀 Loading project:", viewer.project);
   await viewer.loadProject(viewer.project);
   viewer.start();
-
-  // Build LoD for all splats after loading
-  console.log("🔍 Starting LoD build...");
-  viewer.setLODSplatCount(800000); // 500K splats - good balance
+  viewer.setLODSplatCount(1000000); // 500K splats - good balance
 
   console.log("✅ Viewer ready with LoD", viewer);
 })();

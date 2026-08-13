@@ -89,6 +89,20 @@ export class RenderService {
     this.quadScene = new THREE.Scene();
     this.quadCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
     this.quadScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.quadMat));
+
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") {
+        this.requestRender();
+      }
+    });
+    window.addEventListener("pageshow", (event) => {
+      if (event.persisted) {
+        this.requestRender();
+      }
+    });
+    window.addEventListener("focus", () => {
+      this.requestRender();
+    });
   }
 
   // ===================================================================
@@ -113,8 +127,13 @@ export class RenderService {
       app.camera.add(app.spark);
     }
 
-    this.maskTarget.setSize(app.sizes.width, app.sizes.height);
-    this.quadMat.uniforms.texelSize.value.set(1 / app.sizes.width, 1 / app.sizes.height);
+    // Set mask target to match canvas resolution
+    const pixelRatio = Math.min(window.devicePixelRatio, 2);
+    this.maskTarget.setSize(app.sizes.width * pixelRatio, app.sizes.height * pixelRatio);
+    this.quadMat.uniforms.texelSize.value.set(
+      1 / (app.sizes.width * pixelRatio),
+      1 / (app.sizes.height * pixelRatio),
+    );
 
     window.addEventListener("resize", () => this._onResize());
   }
@@ -224,6 +243,27 @@ export class RenderService {
     }, 150);
   }
 
+  _onResize() {
+    const app = this.app;
+    app.sizes.width = app.canvasParent.clientWidth;
+    app.sizes.height = app.canvasParent.clientHeight;
+    app.renderer.setSize(app.sizes.width, app.sizes.height);
+    app.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+
+    const pixelRatio = Math.min(window.devicePixelRatio, 2);
+    this.maskTarget.setSize(app.sizes.width * pixelRatio, app.sizes.height * pixelRatio);
+    this.quadMat.uniforms.texelSize.value.set(
+      1 / (app.sizes.width * pixelRatio),
+      1 / (app.sizes.height * pixelRatio),
+    );
+
+    if (app.cameraService) {
+      app.cameraService.updateFOV();
+    }
+
+    this.requestRender();
+  }
+
   // ===================================================================
   //  Render Frame
   // ===================================================================
@@ -254,20 +294,17 @@ export class RenderService {
       app.gui.controllers.forEach((c) => c.updateDisplay());
     }
 
-    // Outlines
+    // Outlines (check object.userData.outlineVisible instead of separate layers)
     const sel = app.selection;
-    if (sel) {
-      // Selection outline always shows
-      if (sel.selected) {
-        const color = sel.selected.userData?.selectOutlineColor || OUTLINE.selectColor;
-        this._renderOutlinePass(OUTLINE.selectLayer, color, OUTLINE.selectWidthPx, sel.selected);
-      }
-
-      // Hover outline only when camera is completely idle
-      if (!this._isAnimating && !this._cameraMoving && sel.hovered && sel.hovered !== sel.selected) {
-        const color = sel.hovered.userData?.hoverOutlineColor || OUTLINE.hoverColor;
-        this._renderOutlinePass(OUTLINE.hoverLayer, color, OUTLINE.hoverWidthPx, sel.hovered);
-      }
+    if (sel.selected?.userData?.outlineVisible) {
+      const color = sel.selected.userData.outlineColor || new THREE.Color(0xffffff);
+      const thickness = sel.selected.userData.outlineThickness || 1;
+      this._renderOutlinePass(
+        0, // layer not used anymore
+        color,
+        thickness,
+        sel.selected,
+      );
     }
   }
 
@@ -301,23 +338,25 @@ export class RenderService {
     const { scene, camera, renderer } = this.app;
 
     const prevBg = scene.background;
-    const prevSpark = this.app.spark.visible;
+    const prevSpark = this.app.spark?.visible;
     const prevOverride = scene.overrideMaterial;
     const prevLayerMask = camera.layers.mask;
     const prevVis = targetObj.visible;
     const prevAutoClear = renderer.autoClear;
 
+    // Pass 1: depth-only of occluders
     scene.background = null;
-    this.app.spark.visible = false;
+    if (this.app.spark) this.app.spark.visible = false;
     camera.layers.enableAll();
     targetObj.visible = false;
-    scene.overrideMaterial = depthOnlyMat;
 
+    scene.overrideMaterial = depthOnlyMat;
     renderer.setRenderTarget(this.maskTarget);
     renderer.setClearColor(0x000000, 1);
     renderer.clear(true, true, true);
     renderer.render(scene, camera);
 
+    // Pass 2: white mask of target
     targetObj.visible = true;
     scene.overrideMaterial = null;
 
@@ -336,6 +375,7 @@ export class RenderService {
     renderer.autoClear = false;
     renderer.render(targetObj, camera);
 
+    // Restore
     if (isGroup) {
       this._restoreGroupMaterials(originalMaterials);
     } else {
@@ -346,12 +386,20 @@ export class RenderService {
     renderer.setRenderTarget(null);
     scene.overrideMaterial = prevOverride;
     scene.background = prevBg;
-    this.app.spark.visible = prevSpark;
+    if (this.app.spark) this.app.spark.visible = prevSpark;
     camera.layers.mask = prevLayerMask;
+
+    // Edge detection quad
+    // Fix DPR: use actual pixel size for texel calculations
+    const pixelRatio = Math.min(window.devicePixelRatio, 2);
+    const actualWidth = this.app.sizes.width * pixelRatio;
+    const actualHeight = this.app.sizes.height * pixelRatio;
 
     this.quadMat.uniforms.maskTex.value = this.maskTarget.texture;
     this.quadMat.uniforms.outlineColor.value.copy(color);
-    this.quadMat.uniforms.thickness.value = widthPx * Math.min(window.devicePixelRatio, 2);
+
+    // Scale thickness by DPR but cap it so it stays thin on mobile
+    this.quadMat.uniforms.thickness.value = widthPx; // Don't multiply by DPR
 
     renderer.autoClear = false;
     renderer.render(this.quadScene, this.quadCamera);

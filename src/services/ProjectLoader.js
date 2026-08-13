@@ -17,10 +17,10 @@ export class ProjectLoader {
     const splatAssets = [];
     let confinementAsset = null;
 
-    console.log(
-      "📦 Processing assets:",
-      assets.map((a) => `${a.type} (${a.name || a.file})`),
-    );
+    // console.log(
+    //   "📦 Processing assets:",
+    //   assets.map((a) => `${a.type} (${a.name || a.file})`),
+    // );
 
     for (const asset of assets) {
       switch (asset.type) {
@@ -38,11 +38,12 @@ export class ProjectLoader {
           break;
         case "glb_camera_confinement":
           if (this.app.confinementEnabled) {
-            console.log("🔒 Found confinement asset:", asset.name);
+            // console.log("🔒 Found confinement asset:", asset.name);
             confinementAsset = asset;
-          } else {
-            console.log("🔒 Confinement disabled, skipping:", asset.name);
           }
+          // else {
+          //   console.log("🔒 Confinement disabled, skipping:", asset.name);
+          // }
           break;
       }
     }
@@ -66,7 +67,7 @@ export class ProjectLoader {
         this.app.assetService
           .loadCameraConfinement(confinementAsset)
           .then(() => {
-            console.log("🔒 Confinement asset loaded and BVH ready");
+            // console.log("🔒 Confinement asset loaded and BVH ready");
             this._markProgress("confinement");
           })
           .catch((err) => {
@@ -88,7 +89,7 @@ export class ProjectLoader {
 
     await Promise.all(streams);
 
-    console.log("✅ All assets loaded");
+    // console.log("✅ All assets loaded");
     this.app.loadProgress.isLoading = false;
     this.app.events.assetsComplete.invoke();
   }
@@ -124,7 +125,7 @@ export class ProjectLoader {
 
   _markProgress(source = "?") {
     this.app.loadProgress.itemsLoaded++;
-    console.log(`📈 ${this.app.loadProgress.itemsLoaded}/${this.app.loadProgress.itemsTotal} from ${source}`);
+    // console.log(`📈 ${this.app.loadProgress.itemsLoaded}/${this.app.loadProgress.itemsTotal} from ${source}`);
     if (this.app.progressService) {
       this.app.progressService.update();
     }

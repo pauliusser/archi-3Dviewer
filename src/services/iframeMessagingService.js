@@ -24,14 +24,14 @@ export class IframeMessagingService {
     const app = this.app;
 
     if (window.top === window.self) {
-      console.log("🔗 Not embedded in iframe, skipping iframe config");
+      // console.log("🔗 Not embedded in iframe, skipping iframe config");
       return null;
     }
 
     const allProjectsConfig = await this._loadAllowedOrigins();
 
     window.parent.postMessage({ type: "archi-ready" }, "*");
-    console.log("🔗 Sent archi-ready to parent");
+    // console.log("🔗 Sent archi-ready to parent");
 
     return new Promise((resolve) => {
       const timeout = setTimeout(() => {
@@ -47,12 +47,16 @@ export class IframeMessagingService {
         // ---- Validate origin ----
         const projectConfig = allProjectsConfig[project];
         if (!projectConfig) {
-          console.warn(`Project "${project}" not found in app-init.json`);
+          console.warn(`⚠️ Project "${project}" not found in app-init.json`);
+          console.warn("⚠️ Please contact the administrator to add this project to the allowed list.");
           return;
         }
+
         const allowed = projectConfig.allowedParentOrigins;
         if (!allowed || (allowed !== "*" && !allowed.includes(event.origin))) {
-          console.warn(`Origin "${event.origin}" not allowed for project "${project}"`);
+          console.warn(`⚠️ Origin "${event.origin}" is not allowed for project "${project}"`);
+          console.warn("⚠️ Please contact the administrator to add this origin to the allowed list.");
+          // console.warn(`⚠️ Allowed origins:`, allowed === "*" ? "All origins" : allowed);
           return;
         }
 
@@ -62,18 +66,20 @@ export class IframeMessagingService {
         // Build colour overrides
         const overrides = {};
         for (const [name, unitData] of Object.entries(units)) {
-          const status = unitData.status || unitData; // Support both old and new format
+          const status = unitData.status || unitData;
           const hex = colors[status];
           if (hex) {
             overrides[name] = {
-              tint: hex,
-              outline: hex,
+              stylingActive: {
+                color: hex,
+              },
               clickable: unitData.clickable !== undefined ? unitData.clickable : true,
             };
           }
         }
 
-        console.log("✅ Iframe config accepted from", event.origin, overrides);
+        // console.log("✅ Iframe config accepted from", event.origin);
+        // console.log("📦 Overrides built:", JSON.stringify(overrides, null, 2));
         resolve({ project, overrides });
       };
 
