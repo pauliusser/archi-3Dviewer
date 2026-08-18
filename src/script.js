@@ -12,7 +12,7 @@ const DEV_CONFIG = {
 };
 
 (async () => {
-  const viewer = new Application(import.meta.env.DEV ? DEV_CONFIG : {});
+  const viewer = new Application(import.meta.env.DEV ? DEV_CONFIG : { project: "9fortas_v2" });
   await viewer.init();
   const iframeData = await viewer.iframeService.waitForIframeConfig();
   // console.log("🚀 Iframe data received:", JSON.stringify(iframeData, null, 2));
@@ -32,10 +32,17 @@ const DEV_CONFIG = {
   viewer.start();
   // viewer.setLODSplatCount(2000000); // 500K splats - good balance
 
+<<<<<<< HEAD
   // const splatMesh = viewer.splatMesh_main_scene;
   // if (splatMesh) {
   //   splatMesh.lodScale = 1; // 2x detail for this object
   // }
+=======
+  const splatMesh = viewer.splatMesh_main_scene;
+  if (splatMesh) {
+    splatMesh.lodScale = 1; // 2x detail for this object
+  }
+>>>>>>> 70b184e613a1533c65fd06326d26ee424b74557b
 
   console.log("✅ Viewer ready with LoD", viewer);
 })();
