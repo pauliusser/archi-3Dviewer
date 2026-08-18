@@ -1,7 +1,18 @@
 // src/core/Application.js
 
+import * as THREE from "three";
+import { RenderService } from "../services/RenderService.js";
+import { CameraService } from "../services/CameraService.js";
+import { SelectionService } from "../services/SelectionService.js";
+import { ConfinementService } from "../services/ConfinementService.js";
+import { AssetService } from "../services/AssetService.js";
+import { ProjectLoader } from "../services/ProjectLoader.js";
+import { ProgressService } from "../services/ProgressService.js";
+import { GuiService } from "../services/GuiService.js";
+import { IframeMessagingService } from "../services/IframeMessagingService.js";
 import { Event } from "../utils/Event.js";
 import { initCache } from "../utils/indexedDB.js";
+import { StylingService } from "../services/StylingService.js";
 
 export class Application {
   constructor({
@@ -12,7 +23,7 @@ export class Application {
     serverPort = null,
     confinement = true,
   } = {}) {
-    // ---- Environment config ----
+    // ---- Environment config (centralized, no more import.meta.env.DEV scattered) ----
     this.isDev = import.meta.env.DEV;
     this.useServer = forceServer || !this.isDev;
     this.confinementEnabled = confinement;
@@ -25,33 +36,32 @@ export class Application {
     } else if (this.useServer) {
       this.serverUrl = import.meta.env.DEV ? "http://localhost:3001" : "https://api.archi.lt";
     } else {
-      this.serverUrl = null;
+      this.serverUrl = null; // No server in local dev mode
     }
 
     // ---- Public configuration ----
     this.project = project;
+
+    // ---- Scene config (loaded later) ----
     this.config = null;
     this.unitOverrides = null;
     this.stylingConfigs = {};
 
-    // ---- DOM ----
+    // ---- DOM / canvas ----
     this.canvas = canvas;
     this.canvasParent = null;
     this.sizes = { width: 0, height: 0 };
 
-<<<<<<< HEAD
     // ---- Three.js core ----
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x000000);
-=======
-    // ---- Three.js core (initialised in init) ----
-    this.scene = null;
->>>>>>> 70b184e613a1533c65fd06326d26ee424b74557b
     this.camera = null;
     this.renderer = null;
     this.controls = null;
     this.spark = null;
-    this.textureLoader = null;
+
+    // ---- Loaders ----
+    this.textureLoader = new THREE.TextureLoader();
     this.dracoLoader = null;
     this.ktx2Loader = null;
     this.gltfLoader = null;
@@ -69,8 +79,10 @@ export class Application {
       loadScreen: null,
     };
 
-    // ---- Selection ----
+    // ---- Selection (managed by SelectionService) ----
     this.selection = null;
+
+    // ---- Confinement ----
     this.confinementMesh = null;
 
     // ---- File versions (IndexedDB) ----
@@ -84,7 +96,7 @@ export class Application {
     // ---- Debug ----
     this.debugShowDepthPreview = false;
 
-    // ---- Services (lazy‑loaded in init) ----
+    // ---- Services ----
     this.renderService = null;
     this.cameraService = null;
     this.selectionService = null;
@@ -106,6 +118,10 @@ export class Application {
     };
   }
 
+  /**
+   * Resolve a file URL based on current mode.
+   * Used by services to get the correct path.
+   */
   resolveFileUrl(filename) {
     if (this.useServer) {
       return `${this.serverUrl}/stream/${this.project}/${filename}`;
@@ -129,48 +145,22 @@ export class Application {
     this.canvasParent = this.canvas.parentElement;
     this.sizes.width = this.canvasParent.clientWidth;
     this.sizes.height = this.canvasParent.clientHeight;
+    // console.log("🟢 DOM setup done", this.sizes);
 
-    // 2. Load Three.js dynamically (heavy)
-    const THREE = await import("three");
-    this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color("0x000000");
-    this.textureLoader = new THREE.TextureLoader();
-
-    // 3. IndexedDB cache (lightweight, but kept async)
+    // 2. Initialize IndexedDB cache
+    // console.log("🟢 Starting IndexedDB init...");
     try {
       if (this.useServer) {
         await initCache(this);
+        // console.log("🟢 IndexedDB done");
+      } else {
+        // console.log("🟢 IndexedDB skipped (no server)");
       }
     } catch (err) {
       console.warn("🟠 IndexedDB failed:", err.message);
     }
 
-    // 4. Dynamically import all services (heavy imports deferred)
-    const [
-      { ProgressService },
-      { CameraService },
-      { RenderService },
-      { AssetService },
-      { SelectionService },
-      { ConfinementService },
-      { ProjectLoader },
-      { GuiService },
-      { IframeMessagingService },
-      { StylingService },
-    ] = await Promise.all([
-      import("../services/ProgressService.js"),
-      import("../services/CameraService.js"),
-      import("../services/RenderService.js"),
-      import("../services/AssetService.js"),
-      import("../services/SelectionService.js"),
-      import("../services/ConfinementService.js"),
-      import("../services/ProjectLoader.js"),
-      import("../services/GuiService.js"),
-      import("../services/IframeMessagingService.js"),
-      import("../services/StylingService.js"),
-    ]);
-
-    // 5. Instantiate services
+    // 3. Create services
     this.progressService = new ProgressService(this);
     this.cameraService = new CameraService(this);
     this.renderService = new RenderService(this);
@@ -182,21 +172,15 @@ export class Application {
     this.iframeService = new IframeMessagingService(this);
     this.stylingService = new StylingService(this);
 
-    // 6. Setup in dependency order
+    // 4. Setup in dependency order
     this.progressService.setup();
     this.cameraService.setup();
-    this.renderService.setup(); // requires scene (now exists)
+    this.renderService.setup();
     this.assetService.setupLoaders();
     this.selectionService.setup();
     this.confinementService.setup();
     await this.guiService.setup();
     this.iframeService.setupEventForwarding();
-
-    // Clear to black immediately before any asset loads
-    if (this.renderer && this.scene && this.camera) {
-      this.renderer.setClearColor(0x000000, 1);
-      this.renderer.render(this.scene, this.camera);
-    }
 
     return this;
   }
@@ -391,10 +375,6 @@ export class Application {
   }
 
   start() {
-    if (this.renderer && this.scene && this.camera) {
-      this.renderer.setClearColor(0x000000, 1);
-      this.renderer.render(this.scene, this.camera);
-    }
     this.renderService.start();
   }
 }

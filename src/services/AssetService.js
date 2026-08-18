@@ -466,7 +466,6 @@ export class AssetService {
     const requestRender = () => {
       if (!renderRequested && app.renderService) {
         renderRequested = true;
-        app.renderService.markSplatDirty();
         app.renderService.requestRender();
         setTimeout(() => {
           renderRequested = false;
@@ -619,7 +618,7 @@ export class AssetService {
 
       app[splatMeshName].updateVersion();
       packedSplats.needsUpdate = true;
-      app.renderService.markSplatDirty();
+      spark.update({ scene, camera: app.camera });
       app.renderService.requestRender();
 
       const combined = new Uint8Array(allBytes.length + chunk.length);
@@ -692,7 +691,7 @@ export class AssetService {
 
     app[splatMeshName].updateVersion();
     packedSplats.needsUpdate = true;
-    app.renderService.markSplatDirty();
+    spark.update({ scene, camera: app.camera });
     app.renderService.requestRender();
   }
 
@@ -816,7 +815,7 @@ export class AssetService {
     packedSplats.extra[shKey] = sh;
 
     splatMesh.updateGenerator();
-    app.renderService.markSplatDirty();
+    spark.update({ scene, camera: app.camera });
     app.renderService.requestRender();
   }
 
