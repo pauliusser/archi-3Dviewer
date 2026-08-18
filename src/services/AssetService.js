@@ -185,6 +185,9 @@ export class AssetService {
         case "splats_rad": // ← new type
           total += 1;
           break;
+        case "glb": // ← new type
+          total += 1;
+          break;
         case "glb_lod":
           total += 2;
           break;
@@ -291,6 +294,10 @@ export class AssetService {
     const trans = transformFromConfig(asset.transform);
     await this.loadGLB(asset.highPoly, trans, asset.name);
     this.modelUnloader(asset.lowPoly);
+  }
+  async loadGLBModel(asset) {
+    const trans = transformFromConfig(asset.transform);
+    await this.loadGLB(asset.file, trans, asset.name);
   }
 
   /* --------------- Image Fetcher --------------- */
@@ -459,6 +466,7 @@ export class AssetService {
     const requestRender = () => {
       if (!renderRequested && app.renderService) {
         renderRequested = true;
+        app.renderService.markSplatDirty();
         app.renderService.requestRender();
         setTimeout(() => {
           renderRequested = false;
@@ -611,7 +619,7 @@ export class AssetService {
 
       app[splatMeshName].updateVersion();
       packedSplats.needsUpdate = true;
-      spark.update({ scene, camera: app.camera });
+      app.renderService.markSplatDirty();
       app.renderService.requestRender();
 
       const combined = new Uint8Array(allBytes.length + chunk.length);
@@ -684,7 +692,7 @@ export class AssetService {
 
     app[splatMeshName].updateVersion();
     packedSplats.needsUpdate = true;
-    spark.update({ scene, camera: app.camera });
+    app.renderService.markSplatDirty();
     app.renderService.requestRender();
   }
 
@@ -808,7 +816,7 @@ export class AssetService {
     packedSplats.extra[shKey] = sh;
 
     splatMesh.updateGenerator();
-    spark.update({ scene, camera: app.camera });
+    app.renderService.markSplatDirty();
     app.renderService.requestRender();
   }
 
@@ -853,6 +861,21 @@ export class AssetService {
           const iframeOverride = rawOverride?.stylingActive
             ? { ...rawOverride.stylingActive, clickable: rawOverride.clickable }
             : rawOverride;
+
+          let invisible = assetConfig?.invisible === true;
+
+          // If invisible, remove material and hide
+          if (invisible) {
+            model.traverse((child) => {
+              if (child.isMesh) {
+                child.material = new THREE.MeshBasicMaterial({ visible: false });
+                child.visible = false;
+              }
+            });
+          }
+
+          scene.add(model);
+          model.userData.selectableGroup = true;
 
           // Determine clickable (priority: iframe > scene-init.json > default true)
           const clickable =

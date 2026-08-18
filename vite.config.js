@@ -11,12 +11,14 @@ export default defineConfig({
     },
   },
   build: {
-    outDir: "dist",
-    minify: "esbuild",
-    terserOptions: {
-      compress: {
-        drop_console: true,
-        drop_debugger: true,
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          three: ["three"],
+          spark: ["@sparkjsdev/spark"],
+          loaders: ["three/examples/jsm/loaders/DRACOLoader.js", "three/examples/jsm/loaders/KTX2Loader.js"],
+          services: ["./src/services/SelectionService.js", "./src/services/GuiService.js"],
+        },
       },
     },
   },

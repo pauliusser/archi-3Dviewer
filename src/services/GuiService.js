@@ -27,16 +27,16 @@ export class GuiService {
     const app = this.app;
     const folder = app.gui.addFolder("Camera");
 
-    folder.add(app.camera.position, "x").name("pos X").step(0.01).listen();
-    folder.add(app.camera.position, "y").name("pos Y").step(0.01).listen();
-    folder.add(app.camera.position, "z").name("pos Z").step(0.01).listen();
+    folder.add(app.camera.position, "x").name("pos X").step(0.01).onChange();
+    folder.add(app.camera.position, "y").name("pos Y").step(0.01).onChange();
+    folder.add(app.camera.position, "z").name("pos Z").step(0.01).onChange();
 
-    const fovCtrl = folder.add(app.cameraService, "baseFov").name("FOV").min(10).max(150).step(1).listen();
+    const fovCtrl = folder.add(app.cameraService, "baseFov").name("FOV").min(10).max(150).step(1).onChange();
     fovCtrl.onFinishChange(() => app.cameraService.updateFOV());
 
-    folder.add(app.controls.target, "x").name("target X").step(0.01).listen();
-    folder.add(app.controls.target, "y").name("target Y").step(0.01).listen();
-    folder.add(app.controls.target, "z").name("target Z").step(0.01).listen();
+    folder.add(app.controls.target, "x").name("target X").step(0.01).onChange();
+    folder.add(app.controls.target, "y").name("target Y").step(0.01).onChange();
+    folder.add(app.controls.target, "z").name("target Z").step(0.01).onChange();
 
     folder.close();
   }
@@ -63,8 +63,8 @@ export class GuiService {
       )
       .name("Show wireframe");
 
-    folder.add(cs.debugInfo, "cameraInside").name("Inside").listen();
-    folder.add(cs.debugInfo, "cameraDistance").name("Distance").listen();
+    folder.add(cs.debugInfo, "cameraInside").name("Inside").onChange();
+    folder.add(cs.debugInfo, "cameraDistance").name("Distance").onChange();
 
     folder.close();
   }

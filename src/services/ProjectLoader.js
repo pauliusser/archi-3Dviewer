@@ -1,5 +1,3 @@
-// src/services/ProjectLoader.js
-
 export class ProjectLoader {
   constructor(app) {
     this.app = app;
@@ -15,39 +13,45 @@ export class ProjectLoader {
     const skyboxes = [];
     const glbLodAssets = [];
     const splatAssets = [];
+    const singleGlbAssets = []; // ← new
     let confinementAsset = null;
 
-    // console.log(
-    //   "📦 Processing assets:",
-    //   assets.map((a) => `${a.type} (${a.name || a.file})`),
-    // );
+    console.log(
+      "📦 Processing assets:",
+      assets.map((a) => `${a.type} (${a.name || a.file})`),
+    );
 
     for (const asset of assets) {
       switch (asset.type) {
         case "skybox":
           skyboxes.push(asset);
           break;
+
         case "splats":
+        case "splats_rad":
           splatAssets.push(asset);
           break;
-        case "splats_rad": // ← new type
-          splatAssets.push(asset);
+
+        case "glb":
+          singleGlbAssets.push(asset);
           break;
+
         case "glb_lod":
           glbLodAssets.push(asset);
           break;
+
         case "glb_camera_confinement":
           if (this.app.confinementEnabled) {
-            // console.log("🔒 Found confinement asset:", asset.name);
+            console.log("🔒 Found confinement asset:", asset.name);
             confinementAsset = asset;
+          } else {
+            console.log("🔒 Confinement disabled, skipping:", asset.name);
           }
-          // else {
-          //   console.log("🔒 Confinement disabled, skipping:", asset.name);
-          // }
           break;
       }
     }
 
+    // Now declare and build streams
     const streams = [];
 
     // Stream 1: Skyboxes
@@ -61,35 +65,46 @@ export class ProjectLoader {
       );
     }
 
-    // Stream 2: Confinement mesh (load early)
+    // Stream 2: Confinement mesh
     if (confinementAsset) {
       streams.push(
         this.app.assetService
           .loadCameraConfinement(confinementAsset)
           .then(() => {
-            // console.log("🔒 Confinement asset loaded and BVH ready");
+            console.log("🔒 Confinement asset loaded and BVH ready");
             this._markProgress("confinement");
           })
           .catch((err) => {
             console.warn("🔒 Confinement mesh not available:", err.message);
-            this._markProgress("confinement-failed"); // still mark progress
+            this._markProgress("confinement-failed");
           }),
       );
     }
 
-    // Stream 3: GLB LOD models
+    // Stream 3: Single GLB models
+    if (singleGlbAssets.length > 0) {
+      streams.push(
+        Promise.all(
+          singleGlbAssets.map((asset) =>
+            this.app.assetService.loadGLBModel(asset).then(() => this._markProgress("glb-" + asset.name)),
+          ),
+        ),
+      );
+    }
+
+    // Stream 4: GLB LOD models
     if (glbLodAssets.length > 0) {
       streams.push(this._loadGlbLodAssets(glbLodAssets));
     }
 
-    // Stream 4: Splats + harmonics
+    // Stream 5: Splats + harmonics
     if (splatAssets.length > 0) {
       streams.push(this._loadSplatAssets(splatAssets));
     }
 
     await Promise.all(streams);
 
-    // console.log("✅ All assets loaded");
+    console.log("✅ All assets loaded");
     this.app.loadProgress.isLoading = false;
     this.app.events.assetsComplete.invoke();
   }
@@ -125,7 +140,7 @@ export class ProjectLoader {
 
   _markProgress(source = "?") {
     this.app.loadProgress.itemsLoaded++;
-    // console.log(`📈 ${this.app.loadProgress.itemsLoaded}/${this.app.loadProgress.itemsTotal} from ${source}`);
+    console.log(`📈 ${this.app.loadProgress.itemsLoaded}/${this.app.loadProgress.itemsTotal} from ${source}`);
     if (this.app.progressService) {
       this.app.progressService.update();
     }

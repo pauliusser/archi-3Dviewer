@@ -24,7 +24,7 @@ export class RenderService {
     this.app = app;
 
     // ---- Timing config ----
-    this._idleTimeout = 1000; // Keep rendering this long after last activity (ms)
+    this._idleTimeout = 2000; // Keep rendering this long after last activity (ms)
     this._moveFps = 30; // Max FPS while camera is moving
     this._idleFps = 30; // Max FPS during idle extension period
     this._lastActivityTime = 0; // Timestamp of last requestRender or camera move
@@ -43,6 +43,9 @@ export class RenderService {
     this._startTarget = new THREE.Vector3();
     this._endPos = new THREE.Vector3();
     this._endTarget = new THREE.Vector3();
+    this._lastSparkCamPos = new THREE.Vector3();
+    this._lastSparkTarget = new THREE.Vector3();
+    this._splatDirty = true; // first render should update Spark
 
     // ---- Outline ----
     this.maskTarget = new THREE.WebGLRenderTarget(1, 1, {
@@ -117,7 +120,7 @@ export class RenderService {
       antialias: true,
     });
     app.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    app.renderer.setClearColor(0xffffff);
+    app.renderer.setClearColor(0x000000, 1);
     app.renderer.setSize(app.sizes.width, app.sizes.height);
     app.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 
@@ -154,6 +157,10 @@ export class RenderService {
   /** Start the render loop. */
   start() {
     this.requestRender();
+  }
+
+  markSplatDirty() {
+    this._splatDirty = true;
   }
 
   // ===================================================================
@@ -279,9 +286,16 @@ export class RenderService {
       app.progressService.update();
     }
 
-    // Update Spark
-    if (app.spark && app.camera && app.scene) {
+    // Update Spark only when camera moves or splats change
+    const camPos = app.camera.position;
+    const target = app.controls.target;
+    const cameraMoved = !camPos.equals(this._lastSparkCamPos) || !target.equals(this._lastSparkTarget);
+
+    if (cameraMoved || this._splatDirty) {
       app.spark.update({ scene: app.scene, camera: app.camera });
+      this._lastSparkCamPos.copy(camPos);
+      this._lastSparkTarget.copy(target);
+      this._splatDirty = false;
     }
 
     // Main render
@@ -306,27 +320,6 @@ export class RenderService {
         sel.selected,
       );
     }
-  }
-
-  // ===================================================================
-  //  Resize
-  // ===================================================================
-
-  _onResize() {
-    const app = this.app;
-    app.sizes.width = app.canvasParent.clientWidth;
-    app.sizes.height = app.canvasParent.clientHeight;
-    app.renderer.setSize(app.sizes.width, app.sizes.height);
-    app.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-
-    this.maskTarget.setSize(app.sizes.width, app.sizes.height);
-    this.quadMat.uniforms.texelSize.value.set(1 / app.sizes.width, 1 / app.sizes.height);
-
-    if (app.cameraService) {
-      app.cameraService.updateFOV();
-    }
-
-    this.requestRender();
   }
 
   // ===================================================================
