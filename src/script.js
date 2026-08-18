@@ -37,5 +37,5 @@ const DEV_CONFIG = {
   //   splatMesh.lodScale = 1; // 2x detail for this object
   // }
 
-  console.log("✅ Viewer ready with LoD", viewer);
+  // console.log("✅ Viewer ready with LoD", viewer);
 })();

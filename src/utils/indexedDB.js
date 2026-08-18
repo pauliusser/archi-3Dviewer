@@ -12,7 +12,7 @@ export const ensureDBReady = async () => {
 
 export const initCache = async (app) => {
   if (!app.useServer) {
-    console.log("📦 IndexedDB cache skipped (local dev mode)");
+    // console.log("📦 IndexedDB cache skipped (local dev mode)");
     return;
   }
 
@@ -27,7 +27,7 @@ export const initCache = async (app) => {
 
     await Promise.race([Promise.all([dbReadyPromise, fileVersionsReadyPromise]), timeout]);
 
-    console.log("📦 IndexedDB cache initialized");
+    // console.log("📦 IndexedDB cache initialized");
   } catch (err) {
     console.warn("📦 IndexedDB init failed, continuing without cache:", err.message);
     // Don't throw - continue without cache
@@ -247,11 +247,11 @@ export const getFromDB = async (storeName, fileName /*, version */) => {
 export const saveToDb = async (storeName, fileName, version, data) => {
   const t0 = performance.now();
   const payloadSize = data?.byteLength ?? data?.length ?? (data instanceof Blob ? data.size : "unknown");
-  console.log(`[IDB] saveToDb start: store=${storeName} file=${fileName} payloadSize=${payloadSize}`);
+  // console.log(`[IDB] saveToDb start: store=${storeName} file=${fileName} payloadSize=${payloadSize}`);
 
   await ensureDBReady();
   const tReady = performance.now();
-  console.log(`[IDB] ensureDBReady took ${(tReady - t0).toFixed(1)}ms`);
+  // console.log(`[IDB] ensureDBReady took ${(tReady - t0).toFixed(1)}ms`);
 
   return new Promise((resolve, reject) => {
     if (!cacheDB) {
@@ -270,7 +270,7 @@ export const saveToDb = async (storeName, fileName, version, data) => {
     }
 
     const tTxOpen = performance.now();
-    console.log(`[IDB] transaction opened for ${fileName} (+${(tTxOpen - tReady).toFixed(1)}ms)`);
+    // console.log(`[IDB] transaction opened for ${fileName} (+${(tTxOpen - tReady).toFixed(1)}ms)`);
 
     const store = tx.objectStore(storeName);
 
@@ -280,14 +280,14 @@ export const saveToDb = async (storeName, fileName, version, data) => {
       savedAt: Date.now(),
     };
 
-    console.log(`[IDB] calling store.put for ${fileName}...`);
+    // console.log(`[IDB] calling store.put for ${fileName}...`);
     const tPutStart = performance.now();
     const request = store.put(payload, fileName);
 
     request.onsuccess = () => {
-      console.log(
-        `[IDB] put() onsuccess for ${fileName} after ${(performance.now() - tPutStart).toFixed(1)}ms (request-level, tx may still be committing)`,
-      );
+      // console.log(
+      //   `[IDB] put() onsuccess for ${fileName} after ${(performance.now() - tPutStart).toFixed(1)}ms (request-level, tx may still be committing)`,
+      // );
       resolve(true);
     };
 
@@ -299,9 +299,9 @@ export const saveToDb = async (storeName, fileName, version, data) => {
     // These fire independently of request.onsuccess/resolve above —
     // watch for a gap between "put() onsuccess" and "tx complete" in the console.
     tx.oncomplete = () => {
-      console.log(
-        `[IDB] transaction COMPLETE for ${fileName}, total tx time ${(performance.now() - tTxOpen).toFixed(1)}ms, total saveToDb time ${(performance.now() - t0).toFixed(1)}ms`,
-      );
+      // console.log(
+      //   `[IDB] transaction COMPLETE for ${fileName}, total tx time ${(performance.now() - tTxOpen).toFixed(1)}ms, total saveToDb time ${(performance.now() - t0).toFixed(1)}ms`,
+      // );
     };
 
     tx.onerror = () => {
