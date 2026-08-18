@@ -6,10 +6,9 @@ const DEV_CONFIG = {
   project: "9fortas_v2",
   // project: null,
   // forceServer: true,
-  // serverIp: "localhost",
-  // serverIp: "192.168.8.198",
+  // serverIp: "100.119.236.29",
   // serverPort: 3001,
-  confinement: true,
+  // confinement: true,
 };
 
 (async () => {
@@ -31,7 +30,12 @@ const DEV_CONFIG = {
 
   await viewer.loadProject(viewer.project);
   viewer.start();
-  viewer.setLODSplatCount(1000000); // 500K splats - good balance
+  // viewer.setLODSplatCount(2000000); // 500K splats - good balance
+
+  // const splatMesh = viewer.splatMesh_main_scene;
+  // if (splatMesh) {
+  //   splatMesh.lodScale = 1; // 2x detail for this object
+  // }
 
   console.log("✅ Viewer ready with LoD", viewer);
 })();

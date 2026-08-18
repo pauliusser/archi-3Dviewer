@@ -54,7 +54,7 @@ export class Application {
 
     // ---- Three.js core ----
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color("white");
+    this.scene.background = new THREE.Color(0x000000);
     this.camera = null;
     this.renderer = null;
     this.controls = null;

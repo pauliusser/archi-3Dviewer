@@ -117,7 +117,7 @@ export class RenderService {
       antialias: true,
     });
     app.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    app.renderer.setClearColor(0xffffff);
+    app.renderer.setClearColor(0x000000);
     app.renderer.setSize(app.sizes.width, app.sizes.height);
     app.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 

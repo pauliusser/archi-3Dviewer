@@ -12,6 +12,7 @@ body {
   min-height: 100dvh;
   height: 100%;
   justify-content: center;
+  background-color: black;
 }
 .canvasWrapper {
   flex: 0 0 auto;
