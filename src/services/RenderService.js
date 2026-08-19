@@ -1,7 +1,6 @@
 // src/services/RenderService.js
 
 import * as THREE from "three";
-import { SparkRenderer } from "@sparkjsdev/spark";
 
 const OUTLINE = {
   hoverLayer: 3,
@@ -23,19 +22,19 @@ export class RenderService {
   constructor(app) {
     this.app = app;
 
-    // ---- Timing config ----
-    this._idleTimeout = 1000; // Keep rendering this long after last activity (ms)
-    this._moveFps = 30; // Max FPS while camera is moving
-    this._idleFps = 30; // Max FPS during idle extension period
-    this._lastActivityTime = 0; // Timestamp of last requestRender or camera move
-    this._lastFrameTime = 0; // Timestamp of last actual render
-    this._running = false; // Is the loop running?
+    // Timing
+    this._idleTimeout = 1000;
+    this._moveFps = 30;
+    this._idleFps = 30;
+    this._lastActivityTime = 0;
+    this._lastFrameTime = 0;
+    this._running = false;
 
-    // ---- Camera tracking ----
+    // Camera tracking
     this._prevCamPos = new THREE.Vector3();
     this._prevTarget = new THREE.Vector3();
 
-    // ---- Camera animation ----
+    // Camera animation
     this._isAnimating = false;
     this._animStart = 0;
     this._animDuration = 1000;
@@ -44,7 +43,7 @@ export class RenderService {
     this._endPos = new THREE.Vector3();
     this._endTarget = new THREE.Vector3();
 
-    // ---- Outline ----
+    // Outline
     this.maskTarget = new THREE.WebGLRenderTarget(1, 1, {
       format: THREE.RedFormat,
       type: THREE.UnsignedByteType,
@@ -91,23 +90,13 @@ export class RenderService {
     this.quadScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.quadMat));
 
     document.addEventListener("visibilitychange", () => {
-      if (document.visibilityState === "visible") {
-        this.requestRender();
-      }
+      if (document.visibilityState === "visible") this.requestRender();
     });
-    window.addEventListener("pageshow", (event) => {
-      if (event.persisted) {
-        this.requestRender();
-      }
+    window.addEventListener("pageshow", (e) => {
+      if (e.persisted) this.requestRender();
     });
-    window.addEventListener("focus", () => {
-      this.requestRender();
-    });
+    window.addEventListener("focus", () => this.requestRender());
   }
-
-  // ===================================================================
-  //  Setup
-  // ===================================================================
 
   setup() {
     const app = this.app;
@@ -121,13 +110,6 @@ export class RenderService {
     app.renderer.setSize(app.sizes.width, app.sizes.height);
     app.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 
-    app.spark = new SparkRenderer({ renderer: app.renderer, lodSplatScale: 1.0 });
-    app.scene.add(app.spark);
-    if (app.camera) {
-      app.camera.add(app.spark);
-    }
-
-    // Set mask target to match canvas resolution
     const pixelRatio = Math.min(window.devicePixelRatio, 2);
     this.maskTarget.setSize(app.sizes.width * pixelRatio, app.sizes.height * pixelRatio);
     this.quadMat.uniforms.texelSize.value.set(
@@ -135,21 +117,14 @@ export class RenderService {
       1 / (app.sizes.height * pixelRatio),
     );
 
-    // Watch the parent container for size changes
     if (app.canvasParent && window.ResizeObserver) {
       this._resizeObserver = new ResizeObserver(() => this._onResize());
       this._resizeObserver.observe(app.canvasParent);
     } else {
-      // Fallback for older browsers
       window.addEventListener("resize", () => this._onResize());
     }
   }
 
-  // ===================================================================
-  //  Public API
-  // ===================================================================
-
-  /** Call this whenever something happens that needs rendering. */
   requestRender() {
     this._lastActivityTime = performance.now();
     if (!this._running) {
@@ -158,14 +133,9 @@ export class RenderService {
     }
   }
 
-  /** Start the render loop. */
   start() {
     this.requestRender();
   }
-
-  // ===================================================================
-  //  Loop (always running, decides internally when to actually render)
-  // ===================================================================
 
   _loop() {
     if (!this._running) return;
@@ -173,48 +143,33 @@ export class RenderService {
     const now = performance.now();
     const timeSinceActivity = now - this._lastActivityTime;
 
-    // Check if camera is currently being moved by user
     const cameraMoving = this._isCameraMoving();
-    if (cameraMoving) {
-      this._lastActivityTime = now; // Extend activity while camera moves
-    }
+    if (cameraMoving) this._lastActivityTime = now;
 
-    // Should we still be rendering?
-    const active = timeSinceActivity < this._idleTimeout;
+    const sparkNeedsRender = this.app.sparkRenderService?.needsRender() ?? false;
+
+    const active = timeSinceActivity < this._idleTimeout || cameraMoving || sparkNeedsRender;
 
     if (active) {
-      // Determine target FPS based on state
       const targetFps = cameraMoving ? this._moveFps : this._idleFps;
       const minInterval = 1000 / targetFps;
 
-      // Only render if enough time has passed since last frame
       if (now - this._lastFrameTime >= minInterval) {
         this._lastFrameTime = now;
         this._renderFrame();
 
-        // Check camera state after render (for hover events)
-        if (!cameraMoving && this._wasMoving) {
-          this._onCameraStopped();
-        }
+        if (!cameraMoving && this._wasMoving) this._onCameraStopped();
         this._wasMoving = cameraMoving;
-
-        if (cameraMoving && !this._wasMoving) {
-          this._onCameraStarted();
-        }
+        if (cameraMoving && !this._wasMoving) this._onCameraStarted();
       }
     }
 
-    // Continue the loop
     if (active) {
       requestAnimationFrame(() => this._loop());
     } else {
       this._running = false;
     }
   }
-
-  // ===================================================================
-  //  Camera Movement Detection
-  // ===================================================================
 
   _isCameraMoving() {
     const app = this.app;
@@ -223,7 +178,7 @@ export class RenderService {
     const camPos = app.camera.position;
     const target = app.controls.target;
 
-    const moved = !camPos.equals(this._prevCamPos) || !target.equals(this._prevTarget);
+    const moved = camPos.distanceTo(this._prevCamPos) > 0.001 || target.distanceTo(this._prevTarget) > 0.001;
 
     this._prevCamPos.copy(camPos);
     this._prevTarget.copy(target);
@@ -233,12 +188,8 @@ export class RenderService {
 
   _onCameraStarted() {
     const app = this.app;
-    if (app.selectionService) {
-      app.selectionService.setHovered(null);
-    }
-    if (app.events.hoverChanged) {
-      app.events.hoverChanged.invoke(null);
-    }
+    if (app.selectionService) app.selectionService.setHovered(null);
+    if (app.events.hoverChanged) app.events.hoverChanged.invoke(null);
   }
 
   _onCameraStopped() {
@@ -264,76 +215,39 @@ export class RenderService {
       1 / (app.sizes.height * pixelRatio),
     );
 
-    if (app.cameraService) {
-      app.cameraService.updateFOV();
-    }
-
+    if (app.cameraService) app.cameraService.updateFOV();
     this.requestRender();
   }
-
-  // ===================================================================
-  //  Render Frame
-  // ===================================================================
 
   _renderFrame() {
     const app = this.app;
 
-    // Camera animation
     this._updateCameraAnimation();
 
-    // Progress bar
     if (app.loadProgress.isLoading && app.progressService) {
       app.progressService.update();
     }
 
-    // Update Spark
-    if (app.spark && app.camera && app.scene) {
-      app.spark.update({ scene: app.scene, camera: app.camera });
-    }
-
-    // Main render
+    // Main render – Spark updates automatically inside renderer.render()
     if (app.renderer && app.scene && app.camera) {
       app.renderer.render(app.scene, app.camera);
     }
 
-    // Dev GUI
     if (app.isDev && app.gui) {
       app.gui.controllers.forEach((c) => c.updateDisplay());
     }
 
-    // Outlines (check object.userData.outlineVisible instead of separate layers)
     const sel = app.selection;
     if (sel.selected?.userData?.outlineVisible) {
       const color = sel.selected.userData.outlineColor || new THREE.Color(0xffffff);
       const thickness = sel.selected.userData.outlineThickness || 1;
-      this._renderOutlinePass(
-        0, // layer not used anymore
-        color,
-        thickness,
-        sel.selected,
-      );
-    }
-  }
-
-  // ===================================================================
-  //  Resize
-  // ===================================================================
-
-  _onResize() {
-    const app = this.app;
-    app.sizes.width = app.canvasParent.clientWidth;
-    app.sizes.height = app.canvasParent.clientHeight;
-    app.renderer.setSize(app.sizes.width, app.sizes.height);
-    app.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-
-    this.maskTarget.setSize(app.sizes.width, app.sizes.height);
-    this.quadMat.uniforms.texelSize.value.set(1 / app.sizes.width, 1 / app.sizes.height);
-
-    if (app.cameraService) {
-      app.cameraService.updateFOV();
+      this._renderOutlinePass(0, color, thickness, sel.selected);
     }
 
-    this.requestRender();
+    // Continue rendering if Spark has pending work
+    if (app.sparkRenderService?.needsRender()) {
+      this.requestRender();
+    }
   }
 
   dispose() {
@@ -342,10 +256,6 @@ export class RenderService {
       this._resizeObserver = null;
     }
   }
-
-  // ===================================================================
-  //  Outline
-  // ===================================================================
 
   _renderOutlinePass(layer, color, widthPx, targetObj) {
     if (!targetObj) return;
@@ -358,7 +268,6 @@ export class RenderService {
     const prevVis = targetObj.visible;
     const prevAutoClear = renderer.autoClear;
 
-    // Pass 1: depth-only of occluders
     scene.background = null;
     if (this.app.spark) this.app.spark.visible = false;
     camera.layers.enableAll();
@@ -370,7 +279,6 @@ export class RenderService {
     renderer.clear(true, true, true);
     renderer.render(scene, camera);
 
-    // Pass 2: white mask of target
     targetObj.visible = true;
     scene.overrideMaterial = null;
 
@@ -389,12 +297,8 @@ export class RenderService {
     renderer.autoClear = false;
     renderer.render(targetObj, camera);
 
-    // Restore
-    if (isGroup) {
-      this._restoreGroupMaterials(originalMaterials);
-    } else {
-      targetObj.material = origMat;
-    }
+    if (isGroup) this._restoreGroupMaterials(originalMaterials);
+    else targetObj.material = origMat;
 
     targetObj.visible = prevVis;
     renderer.setRenderTarget(null);
@@ -403,17 +307,10 @@ export class RenderService {
     if (this.app.spark) this.app.spark.visible = prevSpark;
     camera.layers.mask = prevLayerMask;
 
-    // Edge detection quad
-    // Fix DPR: use actual pixel size for texel calculations
     const pixelRatio = Math.min(window.devicePixelRatio, 2);
-    const actualWidth = this.app.sizes.width * pixelRatio;
-    const actualHeight = this.app.sizes.height * pixelRatio;
-
     this.quadMat.uniforms.maskTex.value = this.maskTarget.texture;
     this.quadMat.uniforms.outlineColor.value.copy(color);
-
-    // Scale thickness by DPR but cap it so it stays thin on mobile
-    this.quadMat.uniforms.thickness.value = widthPx; // Don't multiply by DPR
+    this.quadMat.uniforms.thickness.value = widthPx;
 
     renderer.autoClear = false;
     renderer.render(this.quadScene, this.quadCamera);
@@ -436,10 +333,6 @@ export class RenderService {
       mesh.material = material;
     });
   }
-
-  // ===================================================================
-  //  Camera Animation
-  // ===================================================================
 
   focusOnObject(object) {
     let targetPos;
@@ -473,9 +366,7 @@ export class RenderService {
     app.controls.target.lerpVectors(this._startTarget, this._endTarget, e);
     app.controls.update();
 
-    if (t >= 1) {
-      this._isAnimating = false;
-    }
+    if (t >= 1) this._isAnimating = false;
   }
 
   _easeInOutQuad(t) {

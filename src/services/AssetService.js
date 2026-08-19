@@ -438,7 +438,6 @@ export class AssetService {
     const app = this.app;
     const url = app.resolveFileUrl(asset.file);
 
-    // Build transform with safe defaults
     const rawTransform = asset.transform || {};
     const position = rawTransform.position
       ? new THREE.Vector3(...rawTransform.position)
@@ -450,81 +449,22 @@ export class AssetService {
 
     const baseVarName = asset.baseName || asset.name;
 
-    // Create the splat mesh
-    const splatMesh = new SplatMesh({
-      url,
-      paged: true,
-    });
-
-    // Wait for initialization
+    const splatMesh = new SplatMesh({ url, paged: true });
     await splatMesh.initialized;
-    // console.log(`[${baseVarName}] SplatMesh initialized`);
 
-    // Setup chunk monitoring
-    let chunkCount = 0;
-    let renderRequested = false;
-    const requestRender = () => {
-      if (!renderRequested && app.renderService) {
-        renderRequested = true;
-        app.renderService.requestRender();
-        setTimeout(() => {
-          renderRequested = false;
-        }, 50);
-      }
-    };
-
-    // Intercept PagedSplats
-    if (splatMesh.paged) {
-      const paged = splatMesh.paged;
-
-      // Method 1: Intercept fetchDecodeChunk
-      const originalFetchDecodeChunk = paged.fetchDecodeChunk.bind(paged);
-      paged.fetchDecodeChunk = async function (chunk) {
-        // console.log(`[${baseVarName}] 📥 Fetching chunk ${chunk}`);
-
-        try {
-          const result = await originalFetchDecodeChunk(chunk);
-          chunkCount++;
-          // console.log(`[${baseVarName}] ✅ Chunk ${chunk} loaded (${chunkCount} total)`);
-          // console.log("radc arrived - status 200");
-          requestRender();
-          return result;
-        } catch (error) {
-          console.error(`[${baseVarName}] ❌ Failed to load chunk ${chunk}:`, error);
-          throw error;
-        }
-      };
-
-      // Method 2: Also monitor pager uploads for redundancy
-      if (paged.pager) {
-        const pager = paged.pager;
-        const originalProcessFetched = pager.processFetched.bind(pager);
-        pager.processFetched = function () {
-          const result = originalProcessFetched();
-
-          // if (this.readyUploads && this.readyUploads.length > 0) {
-          //   console.log(`[${baseVarName}] 📦 ${this.readyUploads.length} chunks ready for upload`);
-          // }
-
-          return result;
-        };
-      }
-    }
-
-    // Apply transform
     splatMesh.position.copy(position);
     splatMesh.quaternion.copy(rotation);
     splatMesh.scale.copy(scale);
 
-    // Store references
     const key = "splatMesh_" + baseVarName;
     app[key] = splatMesh;
     app.loadedAssets[baseVarName] = splatMesh;
 
-    // Add to scene
     app.scene.add(splatMesh);
 
-    // Dev GUI
+    // Register the splat with SparkRenderService for automatic hooks
+    app.sparkRenderService.registerSplatMesh(splatMesh, baseVarName);
+
     this._applySplatGUI(splatMesh, baseVarName);
 
     return splatMesh;
@@ -618,7 +558,7 @@ export class AssetService {
 
       app[splatMeshName].updateVersion();
       packedSplats.needsUpdate = true;
-      spark.update({ scene, camera: app.camera });
+      app.sparkRenderService.markDirty();
       app.renderService.requestRender();
 
       const combined = new Uint8Array(allBytes.length + chunk.length);
@@ -691,7 +631,7 @@ export class AssetService {
 
     app[splatMeshName].updateVersion();
     packedSplats.needsUpdate = true;
-    spark.update({ scene, camera: app.camera });
+    app.sparkRenderService.markDirty();
     app.renderService.requestRender();
   }
 
@@ -815,7 +755,7 @@ export class AssetService {
     packedSplats.extra[shKey] = sh;
 
     splatMesh.updateGenerator();
-    spark.update({ scene, camera: app.camera });
+    app.sparkRenderService.markDirty();
     app.renderService.requestRender();
   }
 

@@ -13,6 +13,7 @@ import { IframeMessagingService } from "../services/IframeMessagingService.js";
 import { Event } from "../utils/Event.js";
 import { initCache } from "../utils/indexedDB.js";
 import { StylingService } from "../services/StylingService.js";
+import { SparkRenderService } from "../services/SparkRenderService.js";
 
 export class Application {
   constructor({
@@ -107,6 +108,7 @@ export class Application {
     this.guiService = null;
     this.iframeService = null;
     this.stylingService = null;
+    this.sparkRenderService = null;
 
     // ---- Events ----
     this.events = {
@@ -171,11 +173,13 @@ export class Application {
     this.guiService = new GuiService(this);
     this.iframeService = new IframeMessagingService(this);
     this.stylingService = new StylingService(this);
+    this.sparkRenderService = new SparkRenderService(this);
 
     // 4. Setup in dependency order
     this.progressService.setup();
     this.cameraService.setup();
     this.renderService.setup();
+    this.sparkRenderService.setup();
     this.assetService.setupLoaders();
     this.selectionService.setup();
     this.confinementService.setup();

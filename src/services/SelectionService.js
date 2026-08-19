@@ -168,6 +168,8 @@ export class SelectionService {
     const hoverMouse = new THREE.Vector2();
     let hoverRAF = false;
 
+    let lastHoverCheck = 0;
+
     window.addEventListener("mousemove", (e) => {
       const pos = getCanvasMouse(e);
 
@@ -198,6 +200,10 @@ export class SelectionService {
         }
       }
 
+      const now = performance.now();
+      if (now - lastHoverCheck < 50) return; // 50ms debounce
+      lastHoverCheck = now;
+
       // Hover
       hoverMouse.x = pos.x;
       hoverMouse.y = pos.y;
@@ -215,8 +221,12 @@ export class SelectionService {
           if (group) obj = group;
         }
         const target = obj && obj.userData.clickable !== false ? obj : null;
-        this.setHovered(target);
-        this.app.canvas.style.cursor = target ? "pointer" : "";
+        const current = this._hovered;
+
+        if (target !== current) {
+          this.setHovered(target);
+          this.app.canvas.style.cursor = target ? "pointer" : "";
+        }
       });
     });
 
@@ -361,10 +371,12 @@ export class SelectionService {
     const app = this.app;
     const styling = app.stylingService;
 
-    // Clear previous
+    // Clear previous hover
     if (this._prevHovered && this._prevHovered !== this._prevSelected) {
       styling.clearStyling(this._prevHovered);
     }
+
+    // Clear previous selection
     if (this._prevSelected) {
       styling.clearStyling(this._prevSelected);
     }
@@ -374,13 +386,12 @@ export class SelectionService {
       styling.applyStyling(this._selected, "selected");
     }
 
-    // Apply hover
+    // Apply hover only if different from selection
     if (this._hovered && this._hovered !== this._selected) {
       styling.applyStyling(this._hovered, "hover");
     }
 
     this._prevHovered = this._hovered;
     this._prevSelected = this._selected;
-    app.renderService.requestRender();
   }
 }
