@@ -135,7 +135,14 @@ export class RenderService {
       1 / (app.sizes.height * pixelRatio),
     );
 
-    window.addEventListener("resize", () => this._onResize());
+    // Watch the parent container for size changes
+    if (app.canvasParent && window.ResizeObserver) {
+      this._resizeObserver = new ResizeObserver(() => this._onResize());
+      this._resizeObserver.observe(app.canvasParent);
+    } else {
+      // Fallback for older browsers
+      window.addEventListener("resize", () => this._onResize());
+    }
   }
 
   // ===================================================================
@@ -327,6 +334,13 @@ export class RenderService {
     }
 
     this.requestRender();
+  }
+
+  dispose() {
+    if (this._resizeObserver) {
+      this._resizeObserver.disconnect();
+      this._resizeObserver = null;
+    }
   }
 
   // ===================================================================
