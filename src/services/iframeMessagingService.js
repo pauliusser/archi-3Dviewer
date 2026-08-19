@@ -136,4 +136,25 @@ export class IframeMessagingService {
       this.sendHoverUpdate(assetName);
     });
   }
+
+  setupRenderRequestListener() {
+    window.addEventListener("message", (event) => {
+      const data = event.data || {};
+
+      // Check if this is a render request
+      if (data.render === "request-frame") {
+        console.log("🎨 Render requested by parent (dedicated listener)");
+        if (this.app.renderService) {
+          this.app.renderService.requestRender();
+        } else {
+          console.warn("⚠️ renderService not available");
+        }
+        return;
+      }
+
+      // You can add other message types here too
+    });
+
+    console.log("🔗 Render request listener active");
+  }
 }

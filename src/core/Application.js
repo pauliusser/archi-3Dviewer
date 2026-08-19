@@ -180,6 +180,7 @@ export class Application {
     this.selectionService.setup();
     this.confinementService.setup();
     await this.guiService.setup();
+    this.iframeService.setupRenderRequestListener();
     this.iframeService.setupEventForwarding();
 
     return this;

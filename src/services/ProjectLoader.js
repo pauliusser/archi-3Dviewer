@@ -105,6 +105,7 @@ export class ProjectLoader {
     await Promise.all(streams);
 
     console.log("✅ All assets loaded");
+    this.app.renderService.requestRender();
     this.app.loadProgress.isLoading = false;
     this.app.events.assetsComplete.invoke();
   }
