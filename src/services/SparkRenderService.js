@@ -33,6 +33,12 @@ export class SparkRenderService {
    * Called after each render to check if Spark still has pending work.
    */
   needsRender() {
+    // If WebGL context is lost, do NOT request any more renders.
+    // The page will reload when the context is restored.
+    if (this.app.renderService?._contextLost) {
+      return false;
+    }
+
     if (!this.spark) return false;
 
     if (this._needsUpdate) {

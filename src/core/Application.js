@@ -176,16 +176,42 @@ export class Application {
     this.sparkRenderService = new SparkRenderService(this);
 
     // 4. Setup in dependency order
-    this.progressService.setup();
-    this.cameraService.setup();
-    this.renderService.setup();
-    this.sparkRenderService.setup();
-    this.assetService.setupLoaders();
-    this.selectionService.setup();
-    this.confinementService.setup();
-    await this.guiService.setup();
-    this.iframeService.setupRenderRequestListener();
-    this.iframeService.setupEventForwarding();
+    const servicesToSetup = [
+      { name: "progressService", service: this.progressService },
+      { name: "cameraService", service: this.cameraService },
+      { name: "renderService", service: this.renderService },
+      { name: "sparkRenderService", service: this.sparkRenderService },
+      { name: "assetService", service: this.assetService, method: "setupLoaders" },
+      { name: "selectionService", service: this.selectionService },
+      { name: "confinementService", service: this.confinementService },
+    ];
+
+    for (const { name, service, method = "setup" } of servicesToSetup) {
+      try {
+        if (service) {
+          await service[method]();
+          console.log(`✅ ${name} initialized`);
+        } else {
+          console.warn(`⚠️ ${name} is null, skipping`);
+        }
+      } catch (err) {
+        console.error(`❌ ${name} failed to initialize:`, err);
+        // Continue with the rest of the services
+      }
+    }
+
+    try {
+      await this.guiService.setup();
+    } catch (err) {
+      console.warn("🟠 GUI setup failed, continuing without GUI", err);
+    }
+
+    try {
+      this.iframeService.setupRenderRequestListener();
+      this.iframeService.setupEventForwarding();
+    } catch (err) {
+      console.warn("🟠 Iframe service setup failed", err);
+    }
 
     return this;
   }

@@ -117,8 +117,35 @@ export class RenderService {
       1 / (app.sizes.height * pixelRatio),
     );
 
+    const canvas = app.canvas;
+    canvas.addEventListener("webglcontextlost", (event) => {
+      event.preventDefault();
+      console.warn("⚠️ WebGL context lost");
+      this._contextLost = true;
+    });
+
+    canvas.addEventListener("webglcontextrestored", () => {
+      console.warn("🔄 WebGL context restored, reloading...");
+      window.location.reload();
+    });
+
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible" && this._contextLost) {
+        const gl = app.renderer.getContext();
+        if (gl && gl.isContextLost()) {
+          window.location.reload();
+        }
+      }
+    });
+
     if (app.canvasParent && window.ResizeObserver) {
-      this._resizeObserver = new ResizeObserver(() => this._onResize());
+      this._resizeObserver = new ResizeObserver(() => {
+        if (this._resizeFrame) return;
+        this._resizeFrame = requestAnimationFrame(() => {
+          this._resizeFrame = null;
+          this._onResize();
+        });
+      });
       this._resizeObserver.observe(app.canvasParent);
     } else {
       window.addEventListener("resize", () => this._onResize());
@@ -203,8 +230,16 @@ export class RenderService {
 
   _onResize() {
     const app = this.app;
-    app.sizes.width = app.canvasParent.clientWidth;
-    app.sizes.height = app.canvasParent.clientHeight;
+    const newWidth = app.canvasParent.clientWidth;
+    const newHeight = app.canvasParent.clientHeight;
+
+    // Ignore if size didn't actually change
+    if (newWidth === app.sizes.width && newHeight === app.sizes.height) {
+      return;
+    }
+
+    app.sizes.width = newWidth;
+    app.sizes.height = newHeight;
     app.renderer.setSize(app.sizes.width, app.sizes.height);
     app.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 
@@ -216,6 +251,11 @@ export class RenderService {
     );
 
     if (app.cameraService) app.cameraService.updateFOV();
+
+    // Render immediately to avoid a blank/flickering frame
+    this._renderFrame();
+
+    // Keep the loop alive for any subsequent updates
     this.requestRender();
   }
 
@@ -254,6 +294,10 @@ export class RenderService {
     if (this._resizeObserver) {
       this._resizeObserver.disconnect();
       this._resizeObserver = null;
+    }
+    if (this._resizeFrame) {
+      cancelAnimationFrame(this._resizeFrame);
+      this._resizeFrame = null;
     }
   }
 
